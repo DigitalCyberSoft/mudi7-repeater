@@ -42,10 +42,26 @@ on anything else.
     default does hold: a router that never moves only needs to roam when
     its AP fades or fails, and ours, sitting still overnight, roamed 16
     times anyway (details below).
-- **A supplicant that accepts roams doesn't fully fix it either.** With
-  upstream wpa_supplicant 2.12.1 the roam gets processed properly, but the
-  Wi-Fi driver still disconnects within milliseconds. That part is still
-  open.
+- **The driver faked a disconnect after every roam.** With upstream
+  wpa_supplicant 2.12.1 the roam got processed properly, but the Wi-Fi
+  driver then disconnected within milliseconds.
+  - GL's `wlan.ko` reports every finished roam twice: as a roam, then as a
+    disconnect from the AP. Qualcomm's public driver code reports the roam
+    only. The fake disconnect left the kernel thinking nobody owned the
+    connection, so the next roam that needed a fresh SAE handshake hung,
+    and the next roam report was thrown away.
+  - A one-byte patch of the driver fixed it on 3 Dec
+    ([`wlan-driver-fix/`](wlan-driver-fix/README.md)). On the next walk
+    every roam completed: 1.0 to 1.3 seconds from the firmware's trigger to
+    its result, the scan for a better AP and the SAE handshake included.
+  - Three small supplicant patches cover what's left: the stock driver, a
+    scan that never got retried, and duplicate SAE frames.
+- **802.11r is on.** The venue's network supports Fast BSS Transition
+  (FT-SAE), and since 3 Dec 17:08 our Mudi uses it where offered
+  ([`ft-sae/`](ft-sae/README.md)). Four test roams at the desk took 0.32
+  to 0.43 seconds from the firmware's trigger to its result, with no SAE
+  handshake (forced roams to a known AP, so not quite comparable with the
+  walk).
 - **Sitting still didn't stop the drops.** Overnight on 2 to 3 Dec the Mudi
   didn't move, and still roamed 16 times and lost its uplink 3 times.
   - All 3 drops were gl-repeater's own gateway check giving up after about
@@ -253,6 +269,10 @@ This part is our interpretation; nobody has said why.
 | Firmware roaming switch (`DisableFwTriggerRoamingByDefault=0`) | `gl-repeater-patches/router/roaming/` | tried for 15 minutes on 2026-12-01 with GL's supplicant, reverted (every roam became a 10 to 19 s outage); on again since 2026-12-03 under the stationary-roam change | the stationary-roam `revert.sh` |
 | Upstream wpa_supplicant 2.12.1 (static build) through a wrapper and a bind mount | [`wpa-supplicant-roam/`](wpa-supplicant-roam/README.md) | installed 2026-12-02 17:20; kept across reboots by a boot hook since 2026-12-03 | the stationary-roam `revert.sh` (removes the hook), then this `revert.sh` |
 | Stationary-roam: firmware roams only on weak signal, lost beacons, AP steering (BTM), deauth, PMK timeout or a host request; signal weighs more when picking an AP; gateway check waits about 2 minutes; gl-repeater fix 5 keeps the Mudi's AP up | [`stationary-roam/`](stationary-roam/README.md) | installed 2026-12-03 12:05, confirmed 12:07 | `revert.sh` (reloads the Wi-Fi driver) |
+| Supplicant patches 0001-0003 ([`wpa-supplicant-roam/patches/`](wpa-supplicant-roam/patches/)) | [`supplicant-fix/`](supplicant-fix/README.md), then [`roam-fixes-2/`](roam-fixes-2/README.md) | 0001-0002 since 2026-12-03 13:51, 0001-0003 since 15:12 | `roam-fixes-2` `revert.sh`, then `supplicant-fix` `revert.sh` |
+| `wlan.ko` without the fake post-roam disconnect (one byte) | [`wlan-driver-fix/`](wlan-driver-fix/README.md) | since 2026-12-03 about 14:40 (one reboot) | `revert.sh --reboot` |
+| gl-repeater fix 6: the gateway check also counts a missing gateway | [`gl-repeater-patches/`](gl-repeater-patches/README.md), installed with `roam-fixes-2` | since 2026-12-03 15:12 | `roam-fixes-2` `revert.sh` |
+| 802.11r: FT-SAE next to SAE for the uplink | [`ft-sae/`](ft-sae/README.md) | since 2026-12-03 17:08 | `revert.sh` |
 
 The wrapper checks every config GL writes and falls back to GL's binary if
 upstream can't parse it. GL's file is never modified, only covered by a bind
@@ -262,8 +282,23 @@ recorded hashes.
 
 ## Where things stand
 
-Overnight with upstream wpa_supplicant (2 Dec 18:00 to 3 Dec 10:47, times
-+0800):
+**3 Dec afternoon:**
+
+- A half walk at 14:00 lost the uplink for 46 seconds: two roams to APs
+  that needed a fresh SAE handshake hung (the driver's fake disconnect,
+  above). That led to the driver fix.
+- With the driver fix and the supplicant patches, a walk at 15:23 roamed
+  three times in 1.0 to 1.3 seconds each (trigger to result, scan and SAE
+  included), and every SAE request reached the supplicant. Walking
+  out of coverage still takes a while to recover from: after a failed
+  connect gl-repeater waits 30 seconds before it tries again.
+- 802.11r has been on since 17:08.
+- Next: roaming harder while moving and staying calm while sitting still
+  ([`adaptive-roaming/`](adaptive-roaming/README.md), work in progress).
+
+**Earlier, overnight on 2 to 3 Dec:**
+
+With upstream wpa_supplicant (2 Dec 18:00 to 3 Dec 10:47, times +0800):
 
 - **Roams:** the firmware started 16 roams, 14 on packet errors and 2 on low
   signal. 12 succeeded. 10 of them went back and forth between the same two
@@ -293,11 +328,10 @@ That isn't a like-for-like comparison with the minute-long outages from
 before (different place, different network), and it isn't clean either.
 Still open:
 
-- Why the driver disconnects right after every roam.
-- Whether the half-connected state survives key renewals and real signal
-  loss.
 - Whether the stationary-roam settings stop the back-and-forth roams and the
-  drops.
+  drops overnight.
+- Why the driver disconnected right after every roam is answered (the fake
+  disconnect above), and so is the half-connected state it left behind.
 
 ## If you have a Mudi 7
 
@@ -317,19 +351,23 @@ If you want to try the fixes, read the folder READMEs first:
 
 - **Firmware:** everything targets firmware 4.10.4, and the scripts refuse
   other versions.
-- **GL's files:** you'll need to copy GL's files off your own router. They
-  aren't ours to redistribute, so they're not in this repo.
+- **GL's files:** you'll need to copy GL's files off your own router (the
+  Lua modules, `wpa_supplicant.sh`, `wlan.ko`). They aren't ours to
+  redistribute, so they're not in this repo.
 - **Disruption:** installing or reverting the repeater fixes drops your
   uplink for about 25 seconds, and kicks clients off the Mudi's network on
   the same band as the uplink. The stationary-roam change reloads the Wi-Fi
   driver: both of the Mudi's networks go down and the uplink is out for
-  about 40 seconds.
+  about 40 seconds. The driver fix needs one reboot, and boots the patched
+  module in a trial mode that falls back to the stock one if Wi-Fi doesn't
+  come up. The supplicant and 802.11r kits restart gl-repeater: about 30
+  seconds without uplink.
 - **Safety net:** every change has a revert script, and the installers arm
   an automatic revert that fires unless the uplink comes back.
 
 ## What's in here
 
-- [`gl-repeater-patches/`](gl-repeater-patches/README.md): the five
+- [`gl-repeater-patches/`](gl-repeater-patches/README.md): the six
   gl-repeater fixes, plus the tooling around them.
   - A bytecode patcher for GL's compiled Lua (it only accepts GL's exact
     files) and behaviour tests that run GL's original and patched functions
@@ -345,9 +383,25 @@ If you want to try the fixes, read the folder READMEs first:
 - [`stationary-roam/`](stationary-roam/README.md): the 3 Dec settings for a
   Mudi that sits still (roam triggers, AP scoring, the gateway check, fix 5,
   a boot hook), with apply/revert/deploy scripts and sandbox tests.
-- `tools/`: SSH helpers for the router, and `firmware-probe/`, which pulls
-  single files out of GL firmware images over HTTP range requests (that's
-  how the model comparison was done without downloading whole images).
+- [`wlan-driver-fix/`](wlan-driver-fix/README.md): the one-byte driver
+  patch (made from your own copy of `wlan.ko`), a boot hook with a trial
+  mode, and sandbox tests.
+- [`supplicant-fix/`](supplicant-fix/README.md) and
+  [`roam-fixes-2/`](roam-fixes-2/README.md): the install kits for the
+  patched supplicant builds and gl-repeater fix 6.
+- [`ft-sae/`](ft-sae/README.md): 802.11r for the uplink, as a diff of
+  Qualcomm's config script plus a flag file, with config tests run through
+  GL's own generator.
+- [`diag/`](diag/README.md): the probe, tracing and desk-test scripts used
+  for the measurements.
+- [`adaptive-roaming/`](adaptive-roaming/README.md): roaming harder while
+  moving (work in progress).
+- `tools/`: SSH helpers for the router, `qcacld-drvcmd.c` (reads and sets
+  the driver's roam settings at runtime), `secret-scan.sh` (our pre-push
+  check for the router password and Wi-Fi keys), and `firmware-probe/`,
+  which pulls single files out of GL firmware images over HTTP range
+  requests (that's how the model comparison was done without downloading
+  whole images).
 
 ## What's not in here, and why
 
@@ -359,6 +413,9 @@ If you want to try the fixes, read the folder READMEs first:
   their bytes are GL's original code;
   [`gl-repeater-patches/diffs/`](gl-repeater-patches/diffs/) shows every
   change instead.
+- **GL's `wlan.ko`, stock or patched:** 17 MB of GL's and Qualcomm's binary.
+  `wlan-driver-fix/make-patch.sh` makes the patched module from your own
+  copy and checks both hashes.
 - **Raw router logs:** they identify networks, devices and places. The notes
   quote the lines that matter, with network names, BSSIDs and device
   addresses swapped for placeholders (`02:00:00:...`).

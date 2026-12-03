@@ -33,7 +33,8 @@ esac
 if [ -e "$HOOK" ] && [ "$(sum "$HOOK")" != "$(want wpa-roam.init)" ]; then
     die "$HOOK exists and is not this boot hook"
 fi
-[ "$(sum "$ROAM/upstream/wpa_supplicant")" = 380fde74e469200d5640a84fc48645e8ed5ab5e4ba5c955b3259e7b804cae522 ] &&
+case "$(sum "$ROAM/upstream/wpa_supplicant")" in 380fde74e469200d5640a84fc48645e8ed5ab5e4ba5c955b3259e7b804cae522|75e366e75388bfdc33394845ef996d248501a6a681530482d2cb2ce177c66bee|ceefc9257983ad322dece82b0e7ca14d478d8322c134e6fbe91fe74f3c530033|231e12194adf8b06a2e67baa8af33f42a2df752be1d128da878caee0e6f70b02) up=ok ;; *) up= ;; esac
+[ -n "$up" ] &&
     [ "$(sum "$ROAM/wpa_supplicant")" = 0a1d425b4518a69a742110e61738e590b5ed4de2004780bd28d967e585be69ac ] ||
     die "$ROAM is not the 2026-12-02 upstream wpa_supplicant install"
 

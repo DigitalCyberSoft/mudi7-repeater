@@ -80,6 +80,11 @@ git -C "$C/libnl-tiny.git" archive "$NLT_REV" | tar -x -C "$B/libnl-tiny"
 
 echo "== $WPAS"
 tar -xzf "$C/$WPAS.tar.gz" -C "$B"
+# Mudi 7 fixes (2026-12-03), applied in name order; each file explains itself
+for p in "$H"/patches/*.patch; do
+    echo "   patch $(basename "$p")"
+    patch -s -p1 -d "$B/$WPAS" < "$p"
+done
 cp "$H/wpa_supplicant.config" "$B/$WPAS/wpa_supplicant/.config"
 make -C "$B/$WPAS/wpa_supplicant" -j"$J" CC=${X}gcc PKG_CONFIG=true \
     EXTRA_CFLAGS="$FLAGS -I$S/include -I$S/include/libnl-tiny" \

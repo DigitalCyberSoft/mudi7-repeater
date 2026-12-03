@@ -1,0 +1,4 @@
+# GL's stock wlan.ko (copied from the router, 17 MB) and the patched module;
+# make-patch.sh recreates out/ from backup/, byte-identical (sha256 in README.md)
+backup/
+out/

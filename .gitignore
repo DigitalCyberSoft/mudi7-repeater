@@ -12,3 +12,6 @@ stationary-roam/backup/
 # Per-machine files: your router's pinned SSH host key, local tool binaries.
 tools/known_hosts
 tools/bin/
+# luac -l without -p also writes luac.out, a re-dump of the listed chunk (GL's
+# bytecode), into the current directory
+luac.out

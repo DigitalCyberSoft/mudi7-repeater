@@ -13,7 +13,12 @@
 #        mudi-ssh.sh -O exit        (close the shared connection)
 T=$(dirname "$(readlink -f "$0")")
 host=${MUDI_HOST:-192.168.8.1}
-cp="${XDG_RUNTIME_DIR:-/tmp}/cm-mudi${MUDI_HOST:+-$MUDI_HOST}"
+# XDG_RUNTIME_DIR can name another user's directory (on 2026-12-03 it was
+# /run/user/0 for uid 1000), so take the first writable one.
+rd=${XDG_RUNTIME_DIR:-/tmp}
+[ -w "$rd" ] || rd=/run/user/$(id -u)
+[ -w "$rd" ] || rd=/tmp
+cp="$rd/cm-mudi${MUDI_HOST:+-$MUDI_HOST}"
 if [ "$1" = "-O" ]; then
     exec ssh -o ControlPath="$cp" -O "$2" "root@$host"
 fi

@@ -3,8 +3,9 @@
 -- against mocks, once from the original GL bytecode and once patched.
 --
 -- usage: lua test_patches.lua DIR
---   DIR holds {orig,patched,keepap}-{check_status,listen_event,disconnect,
---   inactivity_check}.luac ("keepap" adds fix 5 to "patched")
+--   DIR holds {orig,patched,keepap,gwcount}-{check_status,listen_event,
+--   disconnect,inactivity_check}.luac ("keepap" adds fix 5 to "patched",
+--   "gwcount" adds fix 6 to "keepap")
 
 local dir = assert(arg[1], "usage: lua test_patches.lua DIR")
 local failures = 0
@@ -368,20 +369,24 @@ do
         "keepap disconnect: nil network object behaves as before")
 end
 
-local function run_inactivity(kind, reachable)
+-- o: gw (default "192.168.0.1"; false for none), fail_cnt (14), pmf (true),
+-- interval (1). Returns the events, the network object and self.
+local function run_inactivity(kind, reachable, o)
+    o = o or {}
     local f = load_fn(kind, "inactivity_check")
     local ev, rec = recorder()
     local tm = { set = function(_, t) rec("set", t) end }
     local net = { ssid = "Lounge", dev = { iface = "wlan4" } }
+    local gw = o.gw == nil and "192.168.0.1" or o.gw or nil
     local self = {
         check_assoc_inactivity_tmr = tm,
         state = STATES.CONNECTED,
         net = net,
         inactivity_check_bound_net = net,
         inactivity_check_bound_iface = "wlan4",
-        inactivity_check_fail_cnt = 14,
-        inactivity_check_pmf_mode = true,
-        inactivity_check_interval = 1,
+        inactivity_check_fail_cnt = o.fail_cnt or 14,
+        inactivity_check_pmf_mode = o.pmf == nil and true or o.pmf,
+        inactivity_check_interval = o.interval or 1,
         cfg = { inactive_check_cnt = 15, switch_interval = 30 },
         cond_status = { signal = function() rec("signal") end },
     }
@@ -392,7 +397,7 @@ local function run_inactivity(kind, reachable)
     bind(f, {
         states = STATES,
         stop_assoc_inactivity_check_tmr = function() rec("stop") end,
-        get_wwan_gateway = function() return "192.168.0.1" end,
+        get_wwan_gateway = function() return gw end,
         ASSOC_INACTIVITY_INTERVAL = 10,
         get_assoc_inactivity_check_iface = function() return "wlan4" end,
         check_gw_arping_status = function() return reachable end,
@@ -402,7 +407,7 @@ local function run_inactivity(kind, reachable)
         },
     })
     f(self, tm, { bss = { bssid = "aa:aa:aa:aa:aa:aa" } })
-    return ev, net
+    return ev, net, self
 end
 
 do
@@ -424,6 +429,47 @@ do
     local o2, k2 = run_inactivity("orig", true), run_inactivity("keepap", true)
     check(table.concat(o2, "|") == table.concat(k2, "|") and index_of(k2, "^disconnect") == nil,
         "keepap inactivity check: reachable-gateway path unchanged and never disconnects")
+end
+
+---------------------------------------------------------------- fix 6: count "no gateway"
+
+do
+    local none = { gw = false, fail_cnt = 3 }
+    -- before fix 6: no gateway re-arms the timer and counts nothing
+    for _, kind in ipairs({ "orig", "keepap" }) do
+        local ev, _, s = run_inactivity(kind, false, none)
+        check(table.concat(ev, "|") == "set 10" and s.inactivity_check_fail_cnt == 3,
+            kind .. " inactivity check, no gateway: only re-arms (10 s), never counts")
+    end
+    local ev, _, s = run_inactivity("gwcount", false, none)
+    check(s.inactivity_check_fail_cnt == 4, "gwcount inactivity check, no gateway: counts one failure")
+    check(ev[1] == "err The connection inactivity check: no wwan gateway 4 / 15 iface wlan4",
+        "gwcount inactivity check, no gateway: logs count, limit and interface: " .. tostring(ev[1]))
+    check(#ev == 2 and ev[2] == "set 1",
+        "gwcount inactivity check, no gateway, below the limit: re-arms at the check interval (1 s)")
+    check(index_of(ev, "^disconnect") == nil, "gwcount inactivity check, no gateway: no reconnect below the limit")
+
+    local ev2, n2, s2 = run_inactivity("gwcount", false, { gw = false, fail_cnt = 14 })
+    check(s2.inactivity_check_fail_cnt == 15, "gwcount inactivity check, no gateway: reaches the limit")
+    check(index_of(ev2, "^err The connection is inactivity, reconnect to  Lounge") ~= nil,
+        "gwcount inactivity check, no gateway at the limit: logs the reconnect")
+    check(index_of(ev2, "^disconnect mark=true") ~= nil and n2.mudi_keep_ap == nil,
+        "gwcount inactivity check, no gateway at the limit: reconnects with fix 5's mark, then clears it")
+    check(index_of(ev2, "^switch 0") ~= nil and index_of(ev2, "^notify_status") ~= nil,
+        "gwcount inactivity check, no gateway at the limit: switches back to the same network")
+    local _, _, k_at = run_inactivity("keepap", false, { gw = false, fail_cnt = 14 })
+    check(k_at.inactivity_check_fail_cnt == 14, "keepap inactivity check: no gateway at 14 never reaches the limit")
+
+    local ev3 = run_inactivity("gwcount", false, { gw = false, fail_cnt = 3, pmf = false, interval = 10 })
+    check(index_of(ev3, "^info Gateway unreachable, switch check interval to 1s") ~= nil and ev3[#ev3] == "set 1",
+        "gwcount inactivity check, no gateway, PMF off: switches to the 1 s interval like a failed probe")
+
+    for _, reachable in ipairs({ true, false }) do
+        local k = run_inactivity("keepap", reachable)
+        local g = run_inactivity("gwcount", reachable)
+        check(table.concat(k, "|") == table.concat(g, "|"),
+            "gwcount inactivity check, gateway present (reachable=" .. tostring(reachable) .. "): same steps as keepap")
+    end
 end
 
 print(failures == 0 and "all tests passed" or (failures .. " test(s) failed"))

@@ -1,0 +1,71 @@
+Mudi 7: ignore 802.11 retransmissions of external authentication frames
+
+With SAE run by the supplicant (NL80211_CMD_EXTERNAL_AUTH), the Qualcomm
+driver passes every received Authentication frame up, including the AP's
+802.11 retransmissions (Retry bit set, same sequence control). On
+2026-12-03 at 14:43:03 an AP sent its SAE confirm three times (seq_ctrl
+0x9130; frame control 0x00b0, then twice 0x08b0). The first completed the
+exchange (status 0 to the driver). Each retransmission was then processed
+as a new confirm in state Accepted and reported to the driver as a failure
+(status 1). That roam completed anyway; how the driver treats a failure
+that arrives before it associates has not been tested.
+
+Drop a frame that has the Retry bit set and repeats the sequence control of
+the previous frame from the same address, as 802.11 duplicate detection
+does. The record is cleared when a new external authentication starts.
+hostap master (fetched 2026-12-03) has the same code path without such a
+check.
+
+--- a/wpa_supplicant/wpa_supplicant_i.h
++++ b/wpa_supplicant/wpa_supplicant_i.h
+@@ -1124,6 +1124,11 @@
+ 		int *sae_rejected_groups;
+ #endif /* CONFIG_SAE */
+ 		u8 ext_auth_bssid[ETH_ALEN];
++		/* last external authentication frame received, to drop the
++		 * 802.11 retransmissions the Qualcomm driver passes up */
++		u8 ext_auth_rx_sa[ETH_ALEN];
++		u16 ext_auth_rx_seq_ctrl;
++		bool ext_auth_rx_valid;
+ 		unsigned int ext_auth_freq;
+ 		struct wpa_ssid *ext_auth_wpa_ssid;
+ 		u8 ext_auth_ssid[SSID_MAX_LEN];
+--- a/wpa_supplicant/sme.c
++++ b/wpa_supplicant/sme.c
+@@ -2606,6 +2606,7 @@
+ 			return;
+ 		os_memcpy(wpa_s->sme.ext_auth_bssid, ext_auth->bssid,
+ 			  ETH_ALEN);
++		wpa_s->sme.ext_auth_rx_valid = false;
+ 		sme_ext_auth_get_freq(wpa_s, ext_auth->bssid);
+ 		os_memcpy(wpa_s->sme.ext_auth_ssid, ext_auth->ssid,
+ 			  ext_auth->ssid_len);
+@@ -3125,6 +3126,28 @@
+ 		return;
+ 	}
+ 
++	/*
++	 * Mudi 7: the Qualcomm driver passes the AP's 802.11 retransmissions
++	 * up. A retransmitted SAE confirm that arrives after the exchange
++	 * completed is processed in the wrong state and reported to the
++	 * driver as a failure. Drop a frame that has the Retry bit set and
++	 * repeats the sequence control of the previous frame from the same
++	 * address.
++	 */
++	if ((le_to_host16(header->frame_control) & WLAN_FC_RETRY) &&
++	    wpa_s->sme.ext_auth_rx_valid &&
++	    le_to_host16(header->seq_ctrl) == wpa_s->sme.ext_auth_rx_seq_ctrl &&
++	    ether_addr_equal(header->sa, wpa_s->sme.ext_auth_rx_sa)) {
++		wpa_printf(MSG_INFO,
++			   "SME: Ignore retransmitted authentication frame (seq_ctrl 0x%x) from "
++			   MACSTR, wpa_s->sme.ext_auth_rx_seq_ctrl,
++			   MAC2STR(header->sa));
++		return;
++	}
++	wpa_s->sme.ext_auth_rx_valid = true;
++	wpa_s->sme.ext_auth_rx_seq_ctrl = le_to_host16(header->seq_ctrl);
++	os_memcpy(wpa_s->sme.ext_auth_rx_sa, header->sa, ETH_ALEN);
++
+ #ifdef CONFIG_SAE
+ 	if (le_to_host16(header->u.auth.auth_alg) == WLAN_AUTH_SAE) {
+ 		int res;

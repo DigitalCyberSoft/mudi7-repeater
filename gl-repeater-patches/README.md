@@ -194,6 +194,29 @@ fixes 2 to 4.
 - **Installed** 2026-12-03 12:05:56 with the stationary-roam change, which
   also sets `inactive_check_cnt=60`.
 
+### Fix 6 (2026-12-03): the gateway check also counts a missing gateway
+
+`patch_glrepeater.py --keep-ap --gw-count` (`--gw-count` needs `--keep-ap`;
+without it the output is unchanged).
+
+- **Problem.** The same check returns early when wwan has no gateway
+  (`repeater.lua:374-377`): it re-arms its timer and never counts a failure,
+  so a link that lost its lease is never reconnected by it. On the
+  2026-12-03 walk wwan was down from 12:49:57 to 12:55:47 and nothing
+  reconnected for 6 minutes.
+- **Fix.** The no-gateway branch now adds one to the failure count, logs
+  "The connection inactivity check: no wwan gateway N / limit iface X" and
+  continues where a failed gateway probe continues (line 412): the interval,
+  the threshold test and the reconnect, with fix 5's AP-keeping mark. Before
+  patching, the patcher checks the opcodes it relies on (pcs 35-43, 93-97,
+  108) and the jumps into pcs 40-43 and 108.
+- **Tests.** 14 more in `tests/run-tests.sh` (64 in all); every other
+  function is byte-identical to the fixes 2-5 build.
+- **Installed** 2026-12-03 15:12:07, confirmed 15:13:00, with
+  `../roam-fixes-2`: `repeater.lua` v3 sha256 `66e9c334...`;
+  `repeater-vendor.lua` stays at v2 (`4e111925...`). On the 15:23 walk the
+  new line appeared 9 times while the Mudi was out of coverage.
+
 ## How the patches were made and checked
 
 - `diffs/` shows every change without GL's files. `make-diffs.sh` extracts
@@ -238,7 +261,7 @@ fixes 2 to 4.
 |---|---|
 | `orig/` (not published, see below) | `/root/gl-repeater-patch-20261201/orig/` (GL's originals, `cp -p`) |
 | `patched/` (not published: 99.7 to 99.9% of its bytes are GL's; see `diffs/`) | `/root/gl-repeater-patch-20261201/patched/` |
-| `diffs/fixes-2-4.diff`, `diffs/fix-5.diff` (from `make-diffs.sh`) | not installed: disassembly diffs of the changed functions, for reading |
+| `diffs/fixes-2-4.diff`, `diffs/fix-5.diff`, `diffs/fix-6.diff` (from `make-diffs.sh`) | not installed: disassembly diffs of the changed functions, for reading |
 | `router/*.sha256` | same names; `apply.sh` and `revert.sh` check them |
 | `router/apply.sh`, `revert.sh`, `deploy.sh` | same names |
 | `evidence/deploy-2026-12-01.log` | `/root/gl-repeater-patch-20261201/deploy.log` |

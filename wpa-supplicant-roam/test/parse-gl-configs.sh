@@ -8,20 +8,21 @@
 #
 # usage: parse-gl-configs.sh [wpa_supplicant-binary] [wpa_supplicant.sh]
 # exit: 0 if every case behaves as expected, 1 otherwise. KEEP=1 keeps the sandbox.
-# ASH=<busybox binary> selects the BusyBox used to run GL's generator.
+# CASES=<file> reads the cases from that file instead of the list below.
 set -u
 H=$(cd "$(dirname "$0")/.." && pwd)
 BIN=$(readlink -f "${1:-$H/out/wpa_supplicant}")
 GEN=$(readlink -f "${2:-$H/../gl-repeater-patches/patched/wpa_supplicant.sh}")
-ASH=${ASH:-$H/../tools/bin/busybox}
+ASH=$H/../tools/bin/busybox
 QEMU=$(command -v qemu-aarch64-static)
 T=$(mktemp -d)
 trap 'if [ -n "${KEEP:-}" ]; then echo "kept $T"; else rm -rf "$T"; fi' EXIT
 
-# One case per line: name|expect (ok|reject)|ciphercaps|UCI assignments
+# One case per line: name|expect (ok|reject)|ciphercaps|UCI assignments[|key_mgmt]
+# key_mgmt, if given: the AKMs the config must list, in any order.
 # ciphercaps: content of /sys/class/net/wifi1/ciphercaps, which the generator
-# reads for psk2/sae/dpp ("-" = file absent; the Mudi 7 on firmware 4.10.4 has
-# no such file, checked 2026-12-02). Every case also gets: sta.mode=sta sta.ifname=wlan4
+# reads for psk2/sae/dpp ("-" = file absent; whether the Mudi has the file is
+# not yet checked). Every case also gets: sta.mode=sta sta.ifname=wlan4
 # sta.device=wifi1 sta.network=wwan sta.ssid=Lounge wifi1.force_hostapd_attach=0.
 # The reject cases are known incompatibilities with upstream's parser:
 # - sae without ciphercaps: GL writes "pairwise=" with no value, and upstream
@@ -46,6 +47,7 @@ wps-pbc|ok|-|sta.encryption=psk2 sta.key=correct-horse-battery sta.wps_pbc=1
 suite-b-192|ok|-|sta.suite_b=192 sta.eap_type=tls sta.identity=user
 mlo-sta|reject|-|sta.encryption=psk2 sta.key=correct-horse-battery sta.mld=mld0 mld0.mld_macaddr=02:00:00:00:00:01 mld0.link_mac=02:00:00:00:00:02
 EOF
+[ -n "${CASES:-}" ] && grep -vE '^[[:space:]]*(#|$)' "$CASES" > "$T/cases"
 
 cat > "$T/run-case.sh" <<'EOF'
 # sourced by busybox ash: $1 = UCI assignments, $2 = output dir
@@ -84,7 +86,7 @@ wpa_supplicant_setup_vif sta nl80211
 EOF
 
 fail=0
-while IFS='|' read -r name expect caps uci; do
+while IFS='|' read -r name expect caps uci km; do
     out=$T/$name
     mkdir -p "$out/sys/class/net/wifi1"
     [ "$caps" = "-" ] || echo "$caps" > "$out/sys/class/net/wifi1/ciphercaps"
@@ -102,8 +104,12 @@ while IFS='|' read -r name expect caps uci; do
         grep -qE "nl80211|Could not read interface mudi-test0" "$out/wpas.log"; then got=ok
     else got=unknown; fi
     keys=$(grep -vE '^\s*$|^\s*(network=\{|\})' "$conf" | sed -E 's/^\s+//; s/=.*//' | tr '\n' ' ')
-    if [ "$got" = "$expect" ]; then
-        echo "ok   $name ($expect): $keys"
+    gotkm=$(sed -n 's/^[[:space:]]*key_mgmt=//p' "$conf" | tr ' ' '\n' | grep -v '^$' | sort | tr '\n' ' ')
+    wantkm=$(echo "$km" | tr ' ' '\n' | grep -v '^$' | sort | tr '\n' ' ')
+    if [ -n "$km" ] && [ "$gotkm" != "$wantkm" ]; then
+        echo "FAIL $name: key_mgmt is '$gotkm', expected '$wantkm'"; fail=1
+    elif [ "$got" = "$expect" ]; then
+        echo "ok   $name ($expect)${km:+, key_mgmt $gotkm}: $keys"
     else
         echo "FAIL $name: expected $expect, got $got: $keys"; fail=1
     fi

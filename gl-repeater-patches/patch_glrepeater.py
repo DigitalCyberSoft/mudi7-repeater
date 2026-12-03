@@ -12,11 +12,13 @@ changing it. New code is appended after each function's last instruction
 and entered through a JMP that replaces one instruction (trampoline), so
 no existing jump offset changes.
 
-Usage: patch_glrepeater.py [--keep-ap] ORIG_DIR OUT_DIR
+Usage: patch_glrepeater.py [--keep-ap [--gw-count]] ORIG_DIR OUT_DIR
 
 Without options the output is fixes 2 to 4 (installed 2026-12-01; hashes in
 router/patched.sha256). --keep-ap adds fix 5 (2026-12-03): the gateway-check
-reconnect no longer restarts the Mudi's own AP.
+reconnect no longer restarts the Mudi's own AP. --gw-count (with --keep-ap)
+adds fix 6: the gateway check also counts the checks that find no wwan
+gateway, so a dead uplink with wwan down is reconnected too.
 """
 
 import hashlib
@@ -32,9 +34,9 @@ INPUT_SHA256 = {
 
 # Lua 5.4 lopcodes.h numbering (only the opcodes this script reads or writes).
 OP = {"MOVE": 0, "LOADK": 3, "GETUPVAL": 9, "GETTABUP": 11, "GETFIELD": 14,
-      "SETFIELD": 18, "SELF": 20, "CLOSE": 54, "JMP": 56, "EQ": 57, "EQK": 60,
-      "TEST": 66, "CALL": 68, "FORLOOP": 73, "FORPREP": 74, "TFORPREP": 75,
-      "TFORLOOP": 77}
+      "SETFIELD": 18, "SELF": 20, "ADDI": 21, "MMBINI": 47, "CLOSE": 54,
+      "JMP": 56, "EQ": 57, "EQK": 60, "TEST": 66, "CALL": 68, "RETURN0": 71,
+      "FORLOOP": 73, "FORPREP": 74, "TFORPREP": 75, "TFORLOOP": 77}
 
 SIGNATURE_PREFIX = b"\x1bLua\x54\x00\x19\x93\r\n\x1a\n\x04\x08\x08"
 STOCK_INT_NUM = struct.pack("<q", 0x5678) + struct.pack("<d", 370.5)
@@ -299,22 +301,32 @@ def add_const(p, tag, value, label=""):
 SKIP_NEXT = {6, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67}
 
 
-def jump_targets(p):
-    """pcs that can be entered other than by falling through from pc-1."""
-    t = set()
+def jump_edges(p):
+    """(from, to) for every way to enter a pc other than falling through."""
+    e = []
     for pc, i in enumerate(p.code):
         o = opcode(i)
         if o == OP["JMP"]:
-            t.add(pc + 1 + arg_sj(i))
+            e.append((pc, pc + 1 + arg_sj(i)))
         elif o in (OP["FORLOOP"], OP["TFORLOOP"]):
-            t.add(pc + 1 - arg_bx(i))
+            e.append((pc, pc + 1 - arg_bx(i)))
         elif o == OP["FORPREP"]:
-            t.add(pc + 2 + arg_bx(i))
+            e.append((pc, pc + 2 + arg_bx(i)))
         elif o == OP["TFORPREP"]:
-            t.add(pc + 1 + arg_bx(i))
+            e.append((pc, pc + 1 + arg_bx(i)))
         elif o in SKIP_NEXT:
-            t.add(pc + 2)
-    return t
+            e.append((pc, pc + 2))
+    return e
+
+
+def jump_targets(p):
+    """pcs that can be entered other than by falling through from pc-1."""
+    return {to for _, to in jump_edges(p)}
+
+
+def entries(p, pc):
+    """pcs that jump or skip to pc (falling through from pc-1 not included)."""
+    return sorted(frm for frm, to in jump_edges(p) if to == pc)
 
 
 def expect(p, pc, op, a=None, b=None, c=None, k=None, sj=None, label=""):
@@ -508,6 +520,70 @@ def patch_repeater_keep_ap(main):
     trampoline(p, 135, [abc("SETFIELD", 3, flag, nil_k, k=1)], [p.lines[135]], lab)
 
 
+GW_COUNT_LOG = b"The connection inactivity check: no wwan gateway"
+
+
+def patch_repeater_gw_count(main):
+    # Fix 6: the connection inactivity check (repeater.lua:351-449) returns
+    # early when wwan has no gateway (lines 374-377): it re-arms the timer
+    # and never counts a failure, so a link that lost its lease (wwan down)
+    # is never reconnected by this check (walk test 2026-12-03, 12:49:57 to
+    # 12:55:47). Count that case as a failed check, log it, and continue
+    # where a failed gateway probe continues (line 412: the 1 s interval
+    # when PMF is off, then the threshold test and the reconnect).
+    lab = "inactivity check gw-count"
+    p = find_proto(main, 351, 449)
+    if p.numparams != 3 or p.maxstacksize < 16:
+        raise PatchError("%s: params %d / stack %d" % (lab, p.numparams, p.maxstacksize))
+    if p.locvars[3][0] != b"net" or p.locvars[4][0] != b"dev" or p.locvars[4][1] > 24:
+        raise PatchError("%s: locals 3/4 are %r/%r" % (lab, p.locvars[3], p.locvars[4]))
+    # the no-gateway branch (lines 374-377)
+    expect(p, 35, "GETUPVAL", a=6, b=2, label=lab)             # get_wwan_gateway
+    expect(p, 38, "TEST", a=6, k=1, label=lab)                 # gw: take the next JMP
+    expect(p, 39, "JMP", sj=4, label=lab)                      #   -> pc 44, the probe
+    expect(p, 40, "SELF", a=7, b=1, c=9, k=1, label=lab)       # no gw: tm:set
+    expect(p, 41, "GETUPVAL", a=9, b=3, label=lab)             #   ASSOC_INACTIVITY_INTERVAL
+    expect(p, 42, "CALL", a=7, b=3, c=1, label=lab)
+    expect(p, 43, "RETURN0", label=lab)
+    # the failed-probe path (lines 407-412)
+    expect(p, 93, "GETFIELD", a=9, b=0, c=14, label=lab)       # self.inactivity_check_fail_cnt
+    expect(p, 94, "ADDI", a=9, b=9, label=lab)                 #   + 1
+    expect(p, 95, "MMBINI", a=9, label=lab)                    #   (its metamethod fallback)
+    expect(p, 96, "SETFIELD", a=0, b=14, c=9, k=0, label=lab)  # store it
+    expect(p, 97, "GETTABUP", a=9, b=6, c=20, label=lab)       # log.err
+    expect(p, 108, "GETFIELD", a=9, b=0, c=16, label=lab)      # line 412: pmf mode
+    for idx, s in ((6, b"iface"), (9, b"set"), (14, b"inactivity_check_fail_cnt"),
+                   (16, b"inactivity_check_pmf_mode"), (20, b"err"), (22, b"/"),
+                   (23, b"cfg"), (24, b"inactive_check_cnt")):
+        expect_const(p, idx, s, lab)
+    expect_upval(p, 2, b"get_wwan_gateway", lab)
+    expect_upval(p, 3, b"ASSOC_INACTIVITY_INTERVAL", lab)
+    expect_upval(p, 6, b"log", lab)
+    # pc 40 is entered only by the TEST at 38, and pcs 41-43 become dead code
+    if entries(p, 40) != [38]:
+        raise PatchError("%s: pc 40 entered from %r" % (lab, entries(p, 40)))
+    for pc in (41, 42, 43, 108):
+        if entries(p, pc):
+            raise PatchError("%s: pc %d entered from %r" % (lab, pc, entries(p, pc)))
+    tag = STR_LONG if len(GW_COUNT_LOG) > LUAI_MAXSHORTLEN else STR_SHORT
+    msg = add_const(p, tag, GW_COUNT_LOG, lab)
+    start = len(p.code)
+    p.code[40] = jmp(40, start)
+    body = p.code[93:97] + [                    # fail_cnt = fail_cnt + 1
+        abc("GETTABUP", 9, 6, 20),              # log.err(
+        abx("LOADK", 10, msg),                  #   "... no wwan gateway",
+        abc("GETFIELD", 11, 0, 14),             #   fail_cnt,
+        abx("LOADK", 12, 22),                   #   "/",
+        abc("GETFIELD", 13, 0, 23),             #   self.cfg
+        abc("GETFIELD", 13, 13, 24),            #     .inactive_check_cnt,
+        abx("LOADK", 14, 6),                    #   "iface",
+        abc("GETFIELD", 15, 4, 6),              #   dev.iface)
+        abc("CALL", 9, 7, 1)]
+    body.append(jmp(start + len(body), 108))    # -> line 412
+    p.code.extend(body)
+    p.lines.extend([p.lines[40]] * len(body))
+
+
 def patch_repeater(main):
     if main.source != b"@./files/lib/repeater.lua":
         raise PatchError("repeater: unexpected source name %r" % main.source)
@@ -589,7 +665,10 @@ def main(argv):
     keep_ap = "--keep-ap" in args
     if keep_ap:
         args.remove("--keep-ap")
-    if len(args) != 2:
+    gw_count = "--gw-count" in args
+    if gw_count:
+        args.remove("--gw-count")
+    if len(args) != 2 or (gw_count and not keep_ap):
         sys.stderr.write(__doc__)
         return 2
     src, out = Path(args[0]), Path(args[1])
@@ -604,6 +683,8 @@ def main(argv):
         patch_repeater(main)
         if keep_ap:
             patch_repeater_keep_ap(main)
+        if gw_count:
+            patch_repeater_gw_count(main)
 
     for name, fixer in (("repeater-vendor.lua", vendor), ("repeater.lua", repeater)):
         data = (src / name).read_bytes()

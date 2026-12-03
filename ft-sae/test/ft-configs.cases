@@ -1,0 +1,21 @@
+# 802.11r cases for ../../wpa-supplicant-roam/test/parse-gl-configs.sh (CASES=),
+# run by config-test.sh. Rule: turning ieee80211r on may add FT AKMs and must
+# not drop the AKMs the config had without it.
+# Known exception, kept: for a WPA2/WPA3 transition config (psk2 + sae)
+# Qualcomm's generator also forces PMF to required with ieee80211r, which
+# drops WPA-PSK-SHA256 (v1 and v2 alike; this patch does not touch it). Such
+# networks are joined with FT-SAE or SAE, which require PMF anyway.
+ccmp-sae|ok|ccmp|sta.encryption=ccmp sta.sae=1 sta.key=correct-horse-battery|SAE
+ccmp-sae-r|ok|ccmp|sta.encryption=ccmp sta.sae=1 sta.ieee80211r=1 sta.key=correct-horse-battery|FT-SAE SAE
+sae|ok|ccmp|sta.encryption=sae sta.sae=1 sta.key=correct-horse-battery|SAE
+sae-r|ok|ccmp|sta.encryption=sae sta.sae=1 sta.ieee80211r=1 sta.key=correct-horse-battery|FT-SAE SAE
+psk2|ok|-|sta.encryption=psk2 sta.key=correct-horse-battery|WPA-PSK
+psk2-r|ok|-|sta.encryption=psk2 sta.ieee80211r=1 sta.key=correct-horse-battery|WPA-PSK FT-PSK
+psk2-sae|ok|-|sta.encryption=psk2 sta.sae=1 sta.key=correct-horse-battery|SAE WPA-PSK WPA-PSK-SHA256
+psk2-sae-r|ok|-|sta.encryption=psk2 sta.sae=1 sta.ieee80211r=1 sta.key=correct-horse-battery|FT-SAE SAE WPA-PSK FT-PSK
+owe|ok|-|sta.encryption=owe sta.owe=1|NONE OWE
+owe-r|ok|-|sta.encryption=owe sta.owe=1 sta.ieee80211r=1|NONE OWE
+open|ok|-|sta.encryption=none|NONE
+open-r|ok|-|sta.encryption=none sta.ieee80211r=1|NONE
+peap|ok|-|sta.encryption=wpa2 sta.eap_type=peap sta.identity=user sta.password=secret|WPA-EAP
+peap-r|ok|-|sta.encryption=wpa2 sta.eap_type=peap sta.identity=user sta.password=secret sta.ieee80211r=1|WPA-EAP

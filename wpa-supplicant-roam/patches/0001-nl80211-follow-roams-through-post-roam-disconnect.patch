@@ -1,0 +1,215 @@
+Mudi 7: follow roams through the Qualcomm driver's post-roam disconnect
+
+GL's wlan.ko (qcacld 5.2.1.110D, GL firmware 4.10.4) reports every
+completed roam to cfg80211 twice: as a roam, then as a disconnect from the
+AP with reason 2 (PREV_AUTH_NOT_VALID). osif_connect_handler() calls
+osif_cm_indicate_disconnect() right after osif_indicate_reassoc_results();
+Qualcomm's public qca-wifi-host-cmn has no such call. The firmware keeps
+the new association and passes traffic. wlan-driver-fix/ in this
+repository removes the call from the module; this patch keeps the
+supplicant connected when the stock module runs.
+
+Acting on the disconnect leaves the supplicant disconnected and the driver
+refusing new connects ("MLME connect failed: ret=-1 (Operation not
+permitted)") until the firmware link drops. cfg80211 then also considers
+the station disconnected and drops every later NL80211_CMD_ROAM, so
+upstream's QCA code waits forever with the roam+auth vendor event pending.
+
+- Record the time of every roam indication: NL80211_CMD_ROAM, and the QCA
+  roam+auth vendor event, also when it is left pending (the first version
+  did not; a disconnect 34 ms after a pending event was acted on,
+  2026-12-03 14:02:36).
+- If NL80211_CMD_ROAM has not arrived 100 ms after a pending roam+auth
+  event, process the vendor event on its own.
+- Ignore one reason-2 disconnect that arrives within 2 s of a roam
+  indication while associated. 3 s later, ask the driver for the link
+  (NL80211_CMD_GET_STATION); with no link, handle the disconnect after all.
+- Cancel both timeouts when the driver instance goes away.
+
+Any other disconnect is handled as before.
+
+--- a/src/drivers/driver_nl80211.h
++++ b/src/drivers/driver_nl80211.h
+@@ -283,6 +283,9 @@
+ 	bool roam_indication_done;
+ 	u8 *pending_roam_data;
+ 	size_t pending_roam_data_len;
++	/* Mudi 7: time of the last roam indication (NL80211_CMD_ROAM or the
++	 * QCA roam+auth vendor event), see mlme_event_disconnect() */
++	struct os_reltime last_roam_ind;
+ 	u8 *pending_t2lm_data;
+ 	size_t pending_t2lm_data_len;
+ 	u8 *pending_link_reconfig_data;
+@@ -365,6 +368,7 @@
+ int nl80211_get_assoc_ssid(struct wpa_driver_nl80211_data *drv, u8 *ssid);
+ enum chan_width convert2width(int width);
+ void nl80211_mark_disconnected(struct wpa_driver_nl80211_data *drv);
++void nl80211_roam_timeouts_cancel(struct wpa_driver_nl80211_data *drv);
+ struct i802_bss * get_bss_ifindex(struct wpa_driver_nl80211_data *drv,
+ 				  int ifindex);
+ int is_ap_interface(enum nl80211_iftype nlmode);
+--- a/src/drivers/driver_nl80211.c
++++ b/src/drivers/driver_nl80211.c
+@@ -3788,6 +3788,7 @@
+ 		os_free(drv->iface_capa[i].ext_capa);
+ 		os_free(drv->iface_capa[i].ext_capa_mask);
+ 	}
++	nl80211_roam_timeouts_cancel(drv);
+ 	os_free(drv->first_bss);
+ #ifdef CONFIG_DRIVER_NL80211_QCA
+ 	os_free(drv->pending_roam_data);
+--- a/src/drivers/driver_nl80211_event.c
++++ b/src/drivers/driver_nl80211_event.c
+@@ -1208,6 +1208,47 @@
+ }
+ 
+ 
++/*
++ * Mudi 7 (qcacld 5.2.1.110D on the GL-E5800): within about 1 s of every
++ * firmware or host-requested roam the driver calls cfg80211_disconnected()
++ * with reason 2 (PREV_AUTH_NOT_VALID), while the firmware keeps the new
++ * association and passes traffic. Acting on it leaves this process
++ * disconnected and the driver refusing new connects. cfg80211 itself then
++ * considers the station disconnected and drops every later
++ * NL80211_CMD_ROAM, so roams are followed through the roam+auth vendor
++ * event alone (qca_pending_roam_timeout()).
++ */
++#define MUDI_POST_ROAM_WINDOW_US 2000000
++#define MUDI_POST_ROAM_CHECK_S 3
++
++static void post_roam_disconnect_check(void *eloop_ctx, void *timeout_ctx)
++{
++	struct wpa_driver_nl80211_data *drv = eloop_ctx;
++	struct hostap_sta_driver_data sig;
++	union wpa_event_data data;
++
++	if (!drv->associated)
++		return;
++	os_memset(&sig, 0, sizeof(sig));
++	if (nl80211_get_link_signal(drv->first_bss, drv->bssid, &sig) == 0 &&
++	    sig.signal != -WPA_INVALID_NOISE && sig.signal != 0) {
++		wpa_printf(MSG_INFO,
++			   "nl80211: Link to " MACSTR " up (%d dBm) %d s after the ignored disconnect",
++			   MAC2STR(drv->bssid), sig.signal,
++			   MUDI_POST_ROAM_CHECK_S);
++		return;
++	}
++	wpa_printf(MSG_INFO,
++		   "nl80211: No link to " MACSTR " %d s after the ignored disconnect; handling it now",
++		   MAC2STR(drv->bssid), MUDI_POST_ROAM_CHECK_S);
++	nl80211_mark_disconnected(drv);
++	os_memset(&data, 0, sizeof(data));
++	data.deauth_info.reason_code = WLAN_REASON_PREV_AUTH_NOT_VALID;
++	data.deauth_info.locally_generated = 1;
++	wpa_supplicant_event(drv->ctx, EVENT_DEAUTH, &data);
++}
++
++
+ static void mlme_event_disconnect(struct wpa_driver_nl80211_data *drv,
+ 				  struct nlattr *reason, struct nlattr *addr,
+ 				  struct nlattr *by_ap)
+@@ -1237,6 +1278,29 @@
+ 			   "event first");
+ 	}
+ 
++	if (reason && nla_get_u16(reason) == WLAN_REASON_PREV_AUTH_NOT_VALID &&
++	    drv->associated && drv->last_roam_ind.sec) {
++		struct os_reltime now, age;
++
++		os_get_reltime(&now);
++		os_reltime_sub(&now, &drv->last_roam_ind, &age);
++		if (age.sec >= 0 &&
++		    age.sec * 1000000 + age.usec < MUDI_POST_ROAM_WINDOW_US) {
++			wpa_printf(MSG_INFO,
++				   "nl80211: Ignore disconnect (reason 2) %ld ms after a roam indication; the firmware keeps the association",
++				   (long) (age.sec * 1000 + age.usec / 1000));
++			drv->last_roam_ind.sec = 0;
++			drv->last_roam_ind.usec = 0;
++			eloop_cancel_timeout(post_roam_disconnect_check, drv,
++					     ELOOP_ALL_CTX);
++			eloop_register_timeout(MUDI_POST_ROAM_CHECK_S, 0,
++					       post_roam_disconnect_check,
++					       drv, NULL);
++			return;
++		}
++	}
++	eloop_cancel_timeout(post_roam_disconnect_check, drv, ELOOP_ALL_CTX);
++
+ 	wpa_printf(MSG_DEBUG, "nl80211: Disconnect event");
+ 	nl80211_mark_disconnected(drv);
+ 	os_memset(&data, 0, sizeof(data));
+@@ -3130,6 +3194,7 @@
+ 
+ 	wpa_printf(MSG_DEBUG,
+ 		   "nl80211: Key management roam+auth vendor event received");
++	os_get_reltime(&drv->last_roam_ind);
+ 
+ 	if (nla_parse(tb, QCA_WLAN_VENDOR_ATTR_ROAM_AUTH_MAX,
+ 		      (struct nlattr *) data, len, NULL) ||
+@@ -3169,6 +3234,25 @@
+ }
+ 
+ 
++/* Mudi 7: cfg80211 may never send the NL80211_CMD_ROAM this waits for (see
++ * MUDI_POST_ROAM_WINDOW_US); process the roam+auth event on its own. */
++static void qca_pending_roam_timeout(void *eloop_ctx, void *timeout_ctx)
++{
++	struct wpa_driver_nl80211_data *drv = eloop_ctx;
++	u8 *data = drv->pending_roam_data;
++	size_t len = drv->pending_roam_data_len;
++
++	if (!data)
++		return;
++	wpa_printf(MSG_INFO,
++		   "nl80211: No roam event 100 ms after roam+auth; processing the vendor event on its own");
++	drv->pending_roam_data = NULL;
++	drv->roam_indication_done = false;
++	qca_nl80211_key_mgmt_auth(drv, data, len);
++	os_free(data);
++}
++
++
+ static void
+ qca_nl80211_key_mgmt_auth_handler(struct wpa_driver_nl80211_data *drv,
+ 				  const u8 *data, size_t len)
+@@ -3176,12 +3260,17 @@
+ 	if (!drv->roam_indication_done) {
+ 		wpa_printf(MSG_DEBUG,
+ 			   "nl80211: Pending roam indication, delay processing roam+auth vendor event");
++		os_get_reltime(&drv->last_roam_ind);
+ 
+ 		os_free(drv->pending_roam_data);
+ 		drv->pending_roam_data = os_memdup(data, len);
+ 		if (!drv->pending_roam_data)
+ 			return;
+ 		drv->pending_roam_data_len = len;
++		eloop_cancel_timeout(qca_pending_roam_timeout, drv,
++				     ELOOP_ALL_CTX);
++		eloop_register_timeout(0, 100000, qca_pending_roam_timeout,
++				       drv, NULL);
+ 		return;
+ 	}
+ 	drv->roam_indication_done = false;
+@@ -4889,6 +4978,9 @@
+ 	wpa_printf(MSG_DEBUG, "nl80211: Drv Event %d (%s) received for %s",
+ 		   cmd, nl80211_command_to_string(cmd), bss->ifname);
+ 
++	if (cmd == NL80211_CMD_ROAM)
++		os_get_reltime(&drv->last_roam_ind);
++
+ #ifdef CONFIG_DRIVER_NL80211_QCA
+ 	if (cmd == NL80211_CMD_ROAM &&
+ 	    (drv->capa.flags & WPA_DRIVER_FLAGS_KEY_MGMT_OFFLOAD)) {
+@@ -5413,3 +5505,12 @@
+ 
+ 	return NL_SKIP;
+ }
++
++
++void nl80211_roam_timeouts_cancel(struct wpa_driver_nl80211_data *drv)
++{
++	eloop_cancel_timeout(post_roam_disconnect_check, drv, ELOOP_ALL_CTX);
++#ifdef CONFIG_DRIVER_NL80211_QCA
++	eloop_cancel_timeout(qca_pending_roam_timeout, drv, ELOOP_ALL_CTX);
++#endif /* CONFIG_DRIVER_NL80211_QCA */
++}

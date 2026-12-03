@@ -1,0 +1,10 @@
+# The same networks without the UCI option, but with the flag file present
+# (config-test.sh sets MUDI7_FT_SAE_FLAG): v2 must give the same AKMs as with
+# ieee80211r=1 in ft-configs.cases.
+ccmp-sae-flag|ok|ccmp|sta.encryption=ccmp sta.sae=1 sta.key=correct-horse-battery|FT-SAE SAE
+sae-flag|ok|ccmp|sta.encryption=sae sta.sae=1 sta.key=correct-horse-battery|FT-SAE SAE
+psk2-flag|ok|-|sta.encryption=psk2 sta.key=correct-horse-battery|WPA-PSK FT-PSK
+psk2-sae-flag|ok|-|sta.encryption=psk2 sta.sae=1 sta.key=correct-horse-battery|FT-SAE SAE WPA-PSK FT-PSK
+owe-flag|ok|-|sta.encryption=owe sta.owe=1|NONE OWE
+open-flag|ok|-|sta.encryption=none|NONE
+peap-flag|ok|-|sta.encryption=wpa2 sta.eap_type=peap sta.identity=user sta.password=secret|WPA-EAP

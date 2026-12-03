@@ -1,0 +1,35 @@
+Mudi 7: request a new scan after an aborted scan while not connected
+
+When the Qualcomm driver tears down a lost link it aborts the running scan.
+The aborted results are (rightly) not used, and the disconnect event that
+follows sees wpa_state SCANNING, so wpa_supplicant_event_disassoc_finish()
+logs "Do not request new immediate scan". Nothing schedules a scan after
+that, and the station stayed disconnected for 6 minutes on 2026-12-03
+(12:49:51 to 12:55:47) until gl-repeater rebuilt the interface.
+
+After an aborted scan, request a new scan in 1 s unless the station is
+connecting or connected, disconnected on request, or auto-reconnect is off.
+
+--- a/wpa_supplicant/events.c
++++ b/wpa_supplicant/events.c
+@@ -2633,6 +2633,20 @@
+ 	if (data && data->scan_info.aborted) {
+ 		wpa_dbg(wpa_s, MSG_DEBUG,
+ 			"Scan was aborted - do not use the incomplete scan results to trigger new operations");
++		/*
++		 * Mudi 7: the Qualcomm driver aborts a running scan when it tears
++		 * down a lost link. The disconnect that follows then sees
++		 * SCANNING and requests no scan (wpa_supplicant_event_disassoc_finish),
++		 * so nothing would scan again. Ask for a new scan while not
++		 * connected.
++		 */
++		if (!wpa_s->disconnected && !wpa_s->auto_reconnect_disabled &&
++		    wpa_s->wpa_state != WPA_INTERFACE_DISABLED &&
++		    wpa_s->wpa_state < WPA_AUTHENTICATING) {
++			wpa_dbg(wpa_s, MSG_DEBUG,
++				"Not connected: request a new scan in 1 s");
++			wpa_supplicant_req_scan(wpa_s, 1, 0);
++		}
+ 		goto scan_work_done;
+ 	}
+ 

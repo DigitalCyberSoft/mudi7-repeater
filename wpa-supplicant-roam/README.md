@@ -155,6 +155,35 @@ test/wrapper-test.sh /tmp/ash dash
   `wlan1` as the Mudi's APs, and on 2026-12-02 they were `wlan0` and `wlan2`;
   a reload would have failed the check and ended in a reboot.
 
+## Patches (2026-12-03)
+
+`build.sh` applies `patches/*.patch` in name order before it builds; each
+patch starts with its reason and evidence.
+
+- `0001` keeps the supplicant connected through the stock driver's
+  post-roam disconnect (`../wlan-driver-fix` removes that disconnect from
+  the module) and counts a pending QCA roam+auth event as a roam indication.
+- `0002` requests a new scan after a scan the driver aborted while the
+  station was not connected (stuck 6 minutes, 2026-12-03 12:49:51 to
+  12:55:47).
+- `0003` drops 802.11 retransmissions of external authentication (SAE)
+  frames (desk test 2026-12-03 14:43:03).
+
+| Build (sha256) | Patches | On the router | Laptop copy |
+|---|---|---|---|
+| `380fde74...` | none | 2026-12-02 17:20 to 2026-12-03 13:28 | `backup/wpa_supplicant-2.12.1-unpatched` |
+| `75e366e7...` | first 0001 (500 ms window), 0002 | 13:28 to 13:50 | `backup/wpa_supplicant-2.12.1-patched-1` |
+| `ceefc925...` | 0001 rewritten, 0002 | 13:50 to 15:12 | `backup/wpa_supplicant-2.12.1-patched-2` |
+| `231e1219...` | 0001 with the pending-event fix, 0002, 0003 | since 15:12 | rebuilt in `out/` (two runs, same hash) |
+
+`test/parse-gl-configs.sh` now also takes `CASES=<file>` and an optional
+fifth field per case, the AKMs the config must list (used by `../ft-sae`).
+
+Only the current patch set is in `patches/`; the older builds were kept as
+binaries (in `backup/`, not published) because their patch versions are not. Kits: `../supplicant-fix`
+(to `ceefc925`) and `../roam-fixes-2` (to `231e1219`, with gl-repeater
+fix 6). The boot hook (`../stationary-roam`) accepts all four builds.
+
 ## Status
 
 - 2026-12-02 16:40: built and tested on the laptop; the Mudi was offline.
@@ -182,3 +211,10 @@ test/wrapper-test.sh /tmp/ash dash
 - 2026-12-03 10:23: still installed (`/proc/mounts` shows the bind mount;
   the router had been up 17 h 37 min). The overnight roam log has not been
   reviewed yet.
+- 2026-12-03, three patched builds (table above). Desk roam tests, four
+  roams each: `ceefc925` on the patched driver (2 of 80 probe pings failed)
+  and `231e1219` (1 of 81). Walks: at 14:00 (`ceefc925`, stock driver) the
+  46 s outage that led to `../wlan-driver-fix`; at 15:23 (`231e1219`,
+  patched driver) the three roams took 1.0 to 1.3 s from the firmware's
+  trigger to its result, scan and SAE included, and every SAE request
+  reached the supplicant. The raw logs are not published.

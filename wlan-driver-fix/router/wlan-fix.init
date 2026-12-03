@@ -1,0 +1,60 @@
+#!/bin/sh /etc/rc.common
+# Mudi 7 wlan driver fix (2026-12-03, ~/mudi7/wlan-driver-fix): load a copy of
+# GL's wlan.ko whose roam path no longer reports a disconnect after every
+# completed roam. Bind-mounts /usr/lib/wlan-fix/wlan.ko over the stock module
+# at S09, before the Wi-Fi bring-up loads it (cnss2 at S10, then wlan), and
+# only while both files have their known hashes. The stock file is never
+# written.
+# /usr/lib/wlan-fix/mode: "on" mounts at every boot. "trial" mounts at the
+# next boot only: it becomes "trial-booted", and check.sh turns that into "on"
+# once the Wi-Fi is up, or into "off" and reboots. A boot that finds
+# "trial-booted" was never confirmed and sets "off". Anything else, or no
+# file, leaves the stock module.
+# Remove: echo off > /usr/lib/wlan-fix/mode, reboot, then
+#   /etc/init.d/wlan-fix disable && rm -r /etc/init.d/wlan-fix /usr/lib/wlan-fix
+START=09
+
+D=/usr/lib/wlan-fix
+T=/lib/modules/5.15-perf/extra/wlan.ko
+MOUNTS=/proc/mounts
+# GL firmware 4.10.4's module, and the same with one branch changed
+STOCK_SHA=34439f45975fff46f3cd1f5e93835bc53921998cf6305f99c5ed18f6322ab084
+FIX_SHA=cfca17772517e5ef056aed8b34506c61d8fd855380dd753ae5e17a23c92979f7
+
+sha() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
+setmode() { echo "$1" > "$D/mode" && sync; }
+# logd starts at S12, so boot.log keeps the record (uptime, message)
+note() {
+    echo "$(cut -d' ' -f1 /proc/uptime) boot: $*" >> "$D/boot.log"
+    logger -t wlan-fix "boot: $*"
+}
+
+start() {
+    mode=$(cat "$D/mode" 2>/dev/null)
+    case "$mode" in
+        on|trial) ;;
+        trial-booted)
+            setmode off
+            note "the trial boot was never confirmed; mode off, stock wlan.ko"
+            return 0
+            ;;
+        *) return 0 ;;
+    esac
+    if grep -q " $T " "$MOUNTS"; then
+        return 0
+    fi
+    if [ "$(sha "$T")" != "$STOCK_SHA" ] || [ "$(sha "$D/wlan.ko")" != "$FIX_SHA" ]; then
+        note "files differ from the installed ones; stock wlan.ko"
+        return 0
+    fi
+    # before the mount: a crash or hang during this boot reverts at the next
+    [ "$mode" = on ] || setmode trial-booted
+    if ! mount -o bind "$D/wlan.ko" "$T"; then
+        note "bind mount failed; stock wlan.ko"
+        return 0
+    fi
+    note "patched wlan.ko in place (mode $mode)"
+    if [ "$mode" = trial ]; then
+        start-stop-daemon -S -b -m -p /var/run/wlan-fix-check.pid -x /bin/sh -- "$D/check.sh"
+    fi
+}

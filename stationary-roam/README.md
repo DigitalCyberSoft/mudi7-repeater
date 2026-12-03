@@ -119,6 +119,17 @@ Router clock (+0800):
   is that no `ROAM_TRIGGER` with reason `PER` appears from now on.
 - Too early to say whether this stops the drops.
 
+## Later changes (2026-12-03)
+
+- The boot hook and `router/apply.sh` pin the upstream builds they accept.
+  Each new build was added before it was installed: since 15:12 the hook
+  (`router/wpa-roam.init`, sha256 `7f3331d6...`) accepts `380fde74`
+  (unpatched), `75e366e7`, `ceefc925` and `231e1219` (patches 0001-0003,
+  see `../wpa-supplicant-roam`). The kits that re-pushed it:
+  `../supplicant-fix` and `../roam-fixes-2`.
+- `test/apply-revert-test.sh`: 19 checks per shell (57 with ash, dash and
+  bash).
+
 ## Judging
 
 To compare with the night above, on the router:

@@ -1,0 +1,27 @@
+--- v1/wpa_supplicant.sh
++++ v2/wpa_supplicant.sh
+@@ -49,6 +49,12 @@
+ 	config_get ieee80211w "$vif" ieee80211w 0
+ 	config_get suite_b "$vif" suite_b 0
+ 	config_get ieee80211r "$vif" ieee80211r 0
++	# Mudi 7 local patch 2026-12-03: gl-repeater rewrites wireless.sta and
++	# drops an ieee80211r option there, so a flag file turns 802.11r on for
++	# the STA (MUDI7_FT_SAE_FLAG only moves the flag for offline tests).
++	if [ "$ieee80211r" = 0 ] && [ -e "${MUDI7_FT_SAE_FLAG:-/etc/mudi7/ft-sae}" ]; then
++		ieee80211r=1
++	fi
+ 	config_get dpp "$vif" dpp 0
+ 	config_get device "$vif" device
+ 	config_get sae_pwe "$vif" sae_pwe 2
+@@ -346,7 +352,10 @@
+ 		if [ "${sae}" -eq 1 -a "${ieee80211r}" -gt 0 ]
+ 		then
+ 			ieee80211w=2
+-			sae_str=FT-SAE
++			# Mudi 7 local patch 2026-12-03: offer SAE next to FT-SAE, so a
++			# network without 802.11r still connects; wpa_supplicant prefers
++			# FT-SAE where the AP offers both.
++			sae_str="FT-SAE SAE"
+ 		elif [ "${sae}" -eq 1 ]
+ 		then
+ 			if [ "${keymgmt}" == "WPA-PSK" ];then
