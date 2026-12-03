@@ -1,0 +1,108 @@
+# GL's original -> fixes 2-4: disassembly diffs of the changed functions
+# (make-diffs.sh; luac 5.4 -l -l, 3 lines of context)
+
+# fix 2: listen_event's event handler accepts disconnects from the AP in use (repeater-vendor.lua:798-846)
+--- repeater-vendor.lua:798-846 GL original
++++ repeater-vendor.lua:798-846 fixes 2-4
+@@ -1,5 +1,5 @@
+ 
+-function <./files/lib/repeater-nl80211.lua:798,846> (119 instructions)
++function <./files/lib/repeater-nl80211.lua:798,846> (123 instructions)
+ 0 params, 8 slots, 8 upvalues, 4 locals, 23 constants, 0 functions
+ 	1	[800]	GETUPVAL 	0 0	; sock
+ 	2	[800]	SELF     	0 0 0k	; "recv"
+@@ -33,7 +33,7 @@
+ 	30	[810]	CALL     	2 3 2	; 2 in 1 out
+ 	31	[811]	GETTABUP 	3 5 9	; bss "bssid"
+ 	32	[811]	EQ       	2 3 0
+-	33	[811]	JMP      	-33	; to 1
++	33	[811]	JMP      	86	; to 120
+ 	34	[812]	SELF     	3 0 6k	; "match"
+ 	35	[812]	LOADK    	5 10	; "reason=(%d+)"
+ 	36	[812]	CALL     	3 3 2	; 2 in 1 out
+@@ -120,6 +120,10 @@
+ 	117	[845]	LOADK    	1 22	; "listen event exited"
+ 	118	[845]	CALL     	0 2 1	; 1 in 0 out
+ 	119	[846]	RETURN0  	
++	120	[811]	GETTABUP 	4 1 16	; ctx "connected"
++	121	[811]	TEST     	4 0
++	122	[811]	JMP      	-122	; to 1
++	123	[811]	JMP      	-90	; to 34
+ constants (23):
+ 	0	S	"recv"
+ 	1	S	"exit"
+
+# fix 3: check_status keeps the connect timeout across empty wake-ups (repeater.lua:826-950)
+--- repeater.lua:826-950 GL original
++++ repeater.lua:826-950 fixes 2-4
+@@ -1,5 +1,5 @@
+ 
+-function <./files/lib/repeater.lua:826,950> (213 instructions)
++function <./files/lib/repeater.lua:826,950> (221 instructions)
+ 2 params, 14 slots, 11 upvalues, 13 locals, 68 constants, 2 functions
+ 	1	[827]	LOADI    	2 25
+ 	2	[828]	GETTABUP 	3 0 0	; vendor "get_timeout_period"
+@@ -23,7 +23,7 @@
+ 	20	[842]	JMP      	2	; to 23
+ 	21	[842]	SELF     	6 4 5k	; "cancel"
+ 	22	[842]	CALL     	6 2 1	; 1 in 0 out
+-	23	[844]	SELF     	6 3 5k	; "cancel"
++	23	[844]	JMP      	1	; to 25
+ 	24	[844]	CALL     	6 2 1	; 1 in 0 out
+ 	25	[846]	GETFIELD 	6 0 6	; "state"
+ 	26	[846]	GETTABUP 	7 3 7	; states "CONNECTING"
+@@ -82,7 +82,7 @@
+ 	79	[879]	GETFIELD 	6 1 29	; "connected"
+ 	80	[879]	TEST     	6 0
+ 	81	[879]	JMP      	85	; to 167
+-	82	[880]	GETTABUP 	6 3 30	; states "CONNECTED"
++	82	[880]	JMP      	131	; to 214
+ 	83	[880]	SETFIELD 	0 6 6	; "state"
+ 	84	[881]	GETTABUP 	6 1 31	; time "now"
+ 	85	[881]	CALL     	6 1 2	; 0 in 1 out
+@@ -170,7 +170,7 @@
+ 	167	[919]	GETFIELD 	6 1 60	; "disconnected"
+ 	168	[919]	TEST     	6 0
+ 	169	[919]	JMP      	12	; to 182
+-	170	[920]	GETFIELD 	6 1 11	; "bss"
++	170	[920]	JMP      	47	; to 218
+ 	171	[922]	GETTABUP 	7 2 12	; log "err"
+ 	172	[922]	LOADK    	8 61	; "disconnected from"
+ 	173	[922]	GETFIELD 	9 5 14	; "ssid"
+@@ -214,6 +214,14 @@
+ 	211	[948]	MOVE     	10 6
+ 	212	[948]	CALL     	7 4 1	; 3 in 0 out
+ 	213	[950]	RETURN   	7 1 0k	; 0 out
++	214	[844]	SELF     	6 3 5k	; "cancel"
++	215	[844]	CALL     	6 2 1	; 1 in 0 out
++	216	[880]	GETTABUP 	6 3 30	; states "CONNECTED"
++	217	[880]	JMP      	-135	; to 83
++	218	[844]	SELF     	6 3 5k	; "cancel"
++	219	[844]	CALL     	6 2 1	; 1 in 0 out
++	220	[920]	GETFIELD 	6 1 11	; "bss"
++	221	[920]	JMP      	-51	; to 171
+ constants (68):
+ 	0	S	"get_timeout_period"
+ 	1	S	"at"
+
+# fix 4: disconnect stops the STA supplicant first (repeater-vendor.lua:504-590)
+--- repeater-vendor.lua:504-590 GL original
++++ repeater-vendor.lua:504-590 fixes 2-4
+@@ -77,7 +77,7 @@
+ 	74	[539]	CALL     	6 4 1	; 3 in 0 out
+ 	75	[540]	GETTABUP 	6 6 18	; _ENV "string"
+ 	76	[540]	GETFIELD 	6 6 19	; "format"
+-	77	[540]	LOADK    	7 20	; "/sbin/wifi multi_down %s %s"
++	77	[540]	LOADK    	7 20	; "set -- %s %s; /etc/init.d/wpa-supplicant_qcacld.init stop \"$2\"; /sbin/wifi multi_down \"$1\" \"$2\""
+ 	78	[540]	MOVE     	8 3
+ 	79	[540]	MOVE     	9 2
+ 	80	[540]	CALL     	6 4 2	; 3 in 1 out
+@@ -241,7 +241,7 @@
+ 	17	S	"multi_down staname"
+ 	18	S	"string"
+ 	19	S	"format"
+-	20	S	"/sbin/wifi multi_down %s %s"
++	20	S	"set -- %s %s; /etc/init.d/wpa-supplicant_qcacld.init stop \"$2\"; /sbin/wifi multi_down \"$1\" \"$2\""
+ 	21	S	"sh"
+ 	22	S	"delete"
+ 	23	S	"wireless"

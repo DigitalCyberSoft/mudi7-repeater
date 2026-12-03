@@ -196,6 +196,12 @@ fixes 2 to 4.
 
 ## How the patches were made and checked
 
+- `diffs/` shows every change without GL's files. `make-diffs.sh` extracts
+  each changed function (`tests/extract_proto.py`), lists it with stock
+  `luac -l -l`, and diffs GL's original against fixes 2 to 4
+  (`fixes-2-4.diff`) and fixes 2 to 4 against fixes 2 to 5 (`fix-5.diff`),
+  with 3 lines of context. No other function in either module differs.
+
 - `patch_glrepeater.py`:
   - **Inputs.** Accepts only GL's exact files (SHA-256 pinned) and checks
     every instruction it touches against the expected disassembly.
@@ -231,7 +237,8 @@ fixes 2 to 4.
 | Here | On the router |
 |---|---|
 | `orig/` (not published, see below) | `/root/gl-repeater-patch-20261201/orig/` (GL's originals, `cp -p`) |
-| `patched/` (not published, see below) | `/root/gl-repeater-patch-20261201/patched/` |
+| `patched/` (not published: 99.7 to 99.9% of its bytes are GL's; see `diffs/`) | `/root/gl-repeater-patch-20261201/patched/` |
+| `diffs/fixes-2-4.diff`, `diffs/fix-5.diff` (from `make-diffs.sh`) | not installed: disassembly diffs of the changed functions, for reading |
 | `router/*.sha256` | same names; `apply.sh` and `revert.sh` check them |
 | `router/apply.sh`, `revert.sh`, `deploy.sh` | same names |
 | `evidence/deploy-2026-12-01.log` | `/root/gl-repeater-patch-20261201/deploy.log` |
@@ -272,7 +279,9 @@ originals.
 
 Fix 5 needs no other file: `python3 -I patch_glrepeater.py --keep-ap orig
 <dir>` writes fixes 2 to 5, and `../stationary-roam/push.sh` builds it that
-way and checks it against `../stationary-roam/v2.sha256`.
+way and checks it against `../stationary-roam/v2.sha256`. With `orig/` in
+place, `./make-diffs.sh` should leave `diffs/` unchanged
+(`git diff --exit-code diffs/`).
 
 ## What survives what
 

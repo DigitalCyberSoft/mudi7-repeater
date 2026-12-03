@@ -334,6 +334,8 @@ If you want to try the fixes, read the folder READMEs first:
   - A bytecode patcher for GL's compiled Lua (it only accepts GL's exact
     files) and behaviour tests that run GL's original and patched functions
     under stock Lua 5.4.
+  - Disassembly diffs of every function the patches change
+    ([`diffs/`](gl-repeater-patches/diffs/)), readable without GL's files.
   - Router install/revert scripts with an automatic revert.
   - The firmware-roaming experiment, and the evidence notes.
 - [`wpa-supplicant-roam/`](wpa-supplicant-roam/README.md): a reproducible
@@ -353,6 +355,10 @@ If you want to try the fixes, read the folder READMEs first:
   `wpa_supplicant.sh` config script (marked "Confidential and Proprietary"
   by Qualcomm) and GL's wpa_supplicant binary. The READMEs explain how to
   copy them from your own router, and the hashes to check them against.
+  The patched Lua modules aren't here either, because 99.7 to 99.9% of
+  their bytes are GL's original code;
+  [`gl-repeater-patches/diffs/`](gl-repeater-patches/diffs/) shows every
+  change instead.
 - **Raw router logs:** they identify networks, devices and places. The notes
   quote the lines that matter, with network names, BSSIDs and device
   addresses swapped for placeholders (`02:00:00:...`).
