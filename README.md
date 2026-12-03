@@ -37,8 +37,11 @@ on anything else.
   - Only one of them, the Slate 7, has a Wi-Fi stack that could use such a
     branch, and its supplicant doesn't have it.
   - On the other six it would have nothing to act on.
-  - The "no roaming makes sense for routers without a battery" theory
-    doesn't hold up (details below).
+  - So it isn't a stay-put default that the Mudi 7 picked up by accident:
+    the battery-less Slate 7 doesn't have it. The idea behind such a
+    default does hold: a router that never moves only needs to roam when
+    its AP fades or fails, and ours, sitting still overnight, roamed 16
+    times anyway (details below).
 - **A supplicant that accepts roams doesn't fully fix it either.** With
   upstream wpa_supplicant 2.12.1 the roam gets processed properly, but the
   Wi-Fi driver still disconnects within milliseconds. That part is still
@@ -194,17 +197,29 @@ change nothing.
 
 ### The battery theory
 
-The idea: GL might ship "no roaming" everywhere because it's a sensible
-default for a router that never moves, and the battery-powered Mudi 7 got
-it by accident. The evidence points the other way:
+The idea: not roaming makes sense for a router that never moves, and a
+router without a battery doesn't move while it runs. So GL might ship "no
+roaming" everywhere, and the battery-powered Mudi 7 got it by accident.
+
+The first half holds. A router that stays put only needs to roam when its
+AP fades or fails, and our Mudi, sitting still overnight, roamed 16 times,
+10 of them back and forth between the same two APs
+([Where things stand](#where-things-stand)). Our change for a stationary
+Mudi drops the packet-error and background-scan roams and keeps the ones
+for a fading or failing AP, or when the AP asks.
+
+The second half doesn't fit what we found:
 
 - The only device with the branch is the Mudi 7, which has a battery.
-- The battery-powered Mudi V2 (7000 mAh) and Puli AX (6400 mAh) don't get
-  this behaviour: their Wi-Fi stacks never hand the supplicant a firmware
-  roam to drop.
 - The Slate 7 (no battery, and the closest relative: also Qualcomm, also
   Wi-Fi 7) runs Qualcomm's own supplicant without it.
+- The battery-powered Mudi V2 (7000 mAh) and Puli AX (6400 mAh) can't show
+  it either way: their Wi-Fi stacks never hand the supplicant a firmware
+  roam to drop.
 - An older build of the Mudi 7's own supplicant didn't have it either.
+
+So whatever the branch is for, it isn't a stay-put default that the Mudi 7
+inherited.
 
 ### What the Mudi V2 does share
 

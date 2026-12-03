@@ -113,7 +113,12 @@ nothing to carry the branch.
 
 ## The battery theory
 
-It does not fit what was found:
+The rationale (a router that never moves only needs to roam when its AP
+fades or fails) is not contradicted by anything here, and the stationary
+overnight run supports it: 16 firmware roams in one night, 10 of them back
+and forth between the same two APs (`../../README.md`, "Where things
+stand"). The other half, that GL uses the branch everywhere, does not fit
+what was found:
 - The only device with the branch is the Mudi 7, a battery device.
 - The battery-powered Puli AX (6400 mAh) and Mudi V2 (7000 mAh, both per
   GL's user guides) do not get this behaviour: their Wi-Fi stacks never hand
