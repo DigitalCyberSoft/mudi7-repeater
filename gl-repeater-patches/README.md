@@ -6,14 +6,15 @@ they can be judged, reverted or re-applied.
 
 | | |
 |---|---|
-| Status | Fixes 1 to 4 **installed** 2026-12-01 14:14:59 +0800, confirmed 14:15:47. Change 5 (firmware roaming) was on 14:37:55 to 14:53:16 and is **reverted** |
+| Status | Fixes 1 to 4 **installed** 2026-12-01 14:14:59 +0800, confirmed 14:15:47. Fix 5 (`--keep-ap`) **installed** 2026-12-03 12:05:56 with [`../stationary-roam`](../stationary-roam/README.md). Change 5 (firmware roaming) was on 2026-12-01 14:37:55 to 14:53:16 and reverted; since 2026-12-03 it is on again with restricted triggers, under the stationary-roam change |
 | Router | 192.168.8.1, firmware 4.10.4 (OpenWrt 23.05.4) |
 | Packages patched | `gl-sdk4-repeater-v2` git-2026.218.35957-775d1bf-1, `wlan-uci` 1.0-1 |
 | On the router | `/root/gl-repeater-patch-20261201/` (originals, patched files, scripts, `deploy.log`) |
+| Revert fix 5 (first) | `ssh root@192.168.8.1 sh /root/stationary-roam-20261203/revert.sh manual` (the whole stationary-roam change; reloads the Wi-Fi driver). Run it before the next line: that script leaves fix-5 modules alone |
 | Revert fixes 1 to 4 | `ssh root@192.168.8.1 sh /root/gl-repeater-patch-20261201/revert.sh manual` |
-| Revert change 5 | `ssh root@192.168.8.1 sh /root/wifi-roaming-20261201/revert.sh manual` (reloads the Wi-Fi driver; reboots if the APs do not return) |
+| Revert change 5 | Superseded 2026-12-03: the ini now carries the stationary-roam settings, which `/root/stationary-roam-20261203/revert.sh` restores. The 2026-12-01 script was `/root/wifi-roaming-20261201/revert.sh` |
 
-## The four fixes
+## The fixes
 
 ### 1. The uplink was pinned to one access point
 
@@ -101,9 +102,17 @@ long as this supplicant binary is in use. Do not re-enable it without a
 supplicant that processes roams; `../wpa-supplicant-roam/` is that attempt.
 
 Correction (2026-12-02): firmware roaming was never fully off. With the ini
-at 1 the firmware still roams on `BACKGROUND SCAN` and `PER` triggers; the
-setting blocks only `LOW RSSI` roams
-(`../wpa-supplicant-roam/evidence/first-roams-2026-12-02.md`).
+at 1 the firmware still roamed on `BACKGROUND SCAN` and `PER` triggers
+(`../wpa-supplicant-roam/evidence/first-roams-2026-12-02.md`). We first read
+that as the setting blocking only `LOW RSSI` roams, but overnight on 2 to 3
+Dec two `LOW RSSI` roams went through with the ini still at 1, so it doesn't
+reliably block any trigger we've seen.
+
+**2026-12-03:** firmware roaming is on again, under upstream wpa_supplicant
+2.12.1 (`../wpa-supplicant-roam/`), which processes roams. Only beacon miss,
+low RSSI, forced, BTM, deauth and PMK timeout trigger it
+(`roam_triggers=0x4260C`); packet-error roaming is off
+(`gper_roam_enabled=0`). See [`../stationary-roam`](../stationary-roam/README.md).
 
 **Details of the attempt:**
 
@@ -162,6 +171,29 @@ setting blocks only `LOW RSSI` roams
     never be seamless. The driver disconnected afterwards with source 9
     (`CM_ROAM_DISCONNECT`, "HO failure", per the public qcacld enum).
 
+### Fix 5 (2026-12-03): the gateway-check reconnect keeps the AP up
+
+`patch_glrepeater.py --keep-ap`. Without the flag the output is still exactly
+fixes 2 to 4.
+
+- **Problem.** gl-repeater's gateway check (`repeater.lua:351-449`) arpings
+  the gateway and, after `inactive_check_cnt` failures (default 15, about
+  30 s), calls `disconnect`. The vendor part (`repeater-nl80211.lua:504-590`)
+  also restarts the Mudi's own AP (lines 575-583: `hostapd_cli` disassociate,
+  `multi_down`, 1.5 s sleep, `multi_up`). All three uplink teardowns on the
+  night of 2 to 3 Dec came from this check, and each one dropped the Mudi's
+  Wi-Fi clients.
+- **Fix.** The check sets `net.mudi_keep_ap = true` around its
+  `self:disconnect()` call (line 426) and clears it afterwards. The vendor
+  `disconnect` sees the mark, logs "gateway-check reconnect: keep the AP up"
+  and skips the AP restart. Every other disconnect is unchanged.
+- **Tests.** 22 more in `tests/run-tests.sh`: a marked disconnect skips the
+  four AP commands, an unmarked one is unchanged, the mark alone does nothing
+  in the fixes 2 to 4 build, the mark is set and cleared around the call, and
+  the functions of fixes 2 and 3 are byte-identical to the fixes 2 to 4 build.
+- **Installed** 2026-12-03 12:05:56 with the stationary-roam change, which
+  also sets `inactive_check_cnt=60`.
+
 ## How the patches were made and checked
 
 - `patch_glrepeater.py`:
@@ -174,7 +206,8 @@ setting blocks only `LOW RSSI` roams
   - **Output.** GL-format files for the router plus `*.stock.luac` for
     `luac -l -l` review. The disassembly diff against the originals shows
     only the intended sites.
-- `tests/run-tests.sh`: 28 behaviour tests under stock Lua 5.4.8. Each
+- `tests/run-tests.sh`: 50 behaviour tests under stock Lua 5.4.8 (28 for
+  fixes 2 to 4, 22 for fix 5). Each
   patched function is run from GL's original and from the patched bytecode
   with mocks:
   - the original reproduces bugs 2 to 4;
@@ -236,6 +269,10 @@ If `orig.sha256` does not match, your firmware has different files: stop
 there. The patcher refuses other inputs on purpose. On 2026-12-03 this
 procedure reproduced all three hashes in `router/patched.sha256` from GL's
 originals.
+
+Fix 5 needs no other file: `python3 -I patch_glrepeater.py --keep-ap orig
+<dir>` writes fixes 2 to 5, and `../stationary-roam/push.sh` builds it that
+way and checks it against `../stationary-roam/v2.sha256`.
 
 ## What survives what
 

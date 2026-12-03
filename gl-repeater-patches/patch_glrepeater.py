@@ -12,7 +12,11 @@ changing it. New code is appended after each function's last instruction
 and entered through a JMP that replaces one instruction (trampoline), so
 no existing jump offset changes.
 
-Usage: patch_glrepeater.py ORIG_DIR OUT_DIR
+Usage: patch_glrepeater.py [--keep-ap] ORIG_DIR OUT_DIR
+
+Without options the output is fixes 2 to 4 (installed 2026-12-01; hashes in
+router/patched.sha256). --keep-ap adds fix 5 (2026-12-03): the gateway-check
+reconnect no longer restarts the Mudi's own AP.
 """
 
 import hashlib
@@ -28,8 +32,9 @@ INPUT_SHA256 = {
 
 # Lua 5.4 lopcodes.h numbering (only the opcodes this script reads or writes).
 OP = {"MOVE": 0, "LOADK": 3, "GETUPVAL": 9, "GETTABUP": 11, "GETFIELD": 14,
-      "SELF": 20, "JMP": 56, "EQ": 57, "TEST": 66, "CALL": 68,
-      "FORLOOP": 73, "FORPREP": 74, "TFORPREP": 75, "TFORLOOP": 77}
+      "SETFIELD": 18, "SELF": 20, "CLOSE": 54, "JMP": 56, "EQ": 57, "EQK": 60,
+      "TEST": 66, "CALL": 68, "FORLOOP": 73, "FORPREP": 74, "TFORPREP": 75,
+      "TFORLOOP": 77}
 
 SIGNATURE_PREFIX = b"\x1bLua\x54\x00\x19\x93\r\n\x1a\n\x04\x08\x08"
 STOCK_INT_NUM = struct.pack("<q", 0x5678) + struct.pack("<d", 370.5)
@@ -269,8 +274,25 @@ def abc(op, a, b, c, k=0):
     return OP[op] | (a << 7) | (k << 15) | (b << 16) | (c << 24)
 
 
+def abx(op, a, bx):
+    return OP[op] | (a << 7) | (bx << 15)
+
+
 def jmp(frm, to):
     return OP["JMP"] | (((to - (frm + 1)) + 0xFFFFFF) << 7)
+
+
+def add_const(p, tag, value, label=""):
+    """Index of constant (tag, value) in p, appended if absent. B/C operands
+    hold 8 bits, so the index must stay below 256."""
+    if (tag, value) in p.constants:
+        idx = p.constants.index((tag, value))
+    else:
+        p.constants.append((tag, value))
+        idx = len(p.constants) - 1
+    if idx > 255:
+        raise PatchError("%s: constant index %d does not fit an operand" % (label, idx))
+    return idx
 
 
 # opcodes that conditionally skip the next instruction (lvm.c docondjump, LFALSESKIP)
@@ -402,6 +424,90 @@ def patch_vendor(main):
     p.constants[20] = (tag, MULTI_DOWN_NEW)
 
 
+# Fix 5 marks the network object that gl-repeater hands to the vendor
+# disconnect(); both modules must use the same field name.
+KEEP_AP_FIELD = b"mudi_keep_ap"
+KEEP_AP_LOG = b"gateway-check reconnect: keep the AP up"
+LUA_VNIL, LUA_VTRUE = 0, 17
+
+
+def patch_vendor_keep_ap(main):
+    # Fix 5, vendor side: disconnect() (repeater-nl80211.lua:504-590) ends by
+    # restarting the Mudi's own AP on the uplink's radio (hostapd_cli
+    # disassociate, multi_down, 1.5 s, multi_up; lines 575-583), which drops
+    # every client on that band. When the caller marked the network object,
+    # skip that block and go straight to the uci commits (line 587), which is
+    # where the original goes when the block does not apply.
+    lab = "disconnect keep-ap"
+    p = find_proto(main, 504, 590)
+    if len(p.code) != 219 or p.numparams != 1 or p.maxstacksize < 8:
+        raise PatchError("%s: size %d / params %d / stack %d"
+                         % (lab, len(p.code), p.numparams, p.maxstacksize))
+    if p.locvars[0][0] != b"net":
+        raise PatchError("%s: param is %r" % (lab, p.locvars[0][0]))
+    expect(p, 167, "TFORLOOP", a=6, label=lab)                 # wifi-iface loop end
+    expect(p, 168, "CLOSE", a=6, label=lab)                    # line 573
+    expect(p, 169, "EQK", a=4, b=14, k=1, label=lab)           # line 575: mode == "wds"
+    expect(p, 210, "SELF", a=6, b=1, c=53, k=1, label=lab)     # line 587: cursor:commit
+    expect_const(p, 14, b"wds", lab)
+    expect_const(p, 16, b"info", lab)
+    expect_const(p, 44, b"hostapd_cli", lab)
+    expect_const(p, 52, b"multi_up", lab)
+    expect_const(p, 53, b"commit", lab)
+    expect_upval(p, 5, b"log", lab)
+    if 168 in jump_targets(p):
+        raise PatchError("%s: pc 168 is a jump target" % lab)
+    flag = add_const(p, STR_SHORT, KEEP_AP_FIELD, lab)
+    msg = add_const(p, STR_SHORT, KEEP_AP_LOG, lab)
+    start = len(p.code)
+    displaced = p.code[168]
+    p.code[168] = jmp(168, start)
+    body = [displaced,                          # CLOSE 6, as before
+            abc("TEST", 0, 0, 0, k=0),          # net falsy: take the next JMP
+            jmp(start + 2, 169),                #   -> original path (line 575)
+            abc("GETFIELD", 6, 0, flag),        # R6 = net.mudi_keep_ap
+            abc("TEST", 6, 0, 0, k=0),          # not marked: take the next JMP
+            jmp(start + 5, 169),                #   -> original path (line 575)
+            abc("GETTABUP", 6, 5, 16),          # log.info
+            abx("LOADK", 7, msg),
+            abc("CALL", 6, 2, 1),
+            jmp(start + 9, 210)]                # -> uci commits (line 587)
+    p.code.extend(body)
+    p.lines.extend([p.lines[168]] * len(body))
+
+
+def patch_repeater_keep_ap(main):
+    # Fix 5, caller side: the connection inactivity check (repeater.lua:351-449)
+    # reconnects after cfg.inactive_check_cnt failed gateway ARP probes by
+    # calling self:disconnect() (line 426), then switch(0) to the same network.
+    # Mark the network object (local `net`, which line 392-393 just checked is
+    # still self.net) for exactly that call, and clear the mark afterwards.
+    lab = "inactivity check keep-ap"
+    p = find_proto(main, 351, 449)
+    if len(p.code) != 168 or p.numparams != 3:
+        raise PatchError("%s: size %d / params %d" % (lab, len(p.code), p.numparams))
+    name, startpc, endpc = p.locvars[3]
+    if name != b"net" or startpc > 13 or endpc < 136:
+        raise PatchError("%s: local 3 is %r live %d-%d" % (lab, name, startpc, endpc))
+    expect(p, 12, "GETFIELD", a=3, b=0, c=3, label=lab)        # net = self.net
+    expect(p, 81, "SETFIELD", a=0, b=14, c=15, k=1, label=lab)  # fail_cnt = 0 (opcode check)
+    expect(p, 133, "SELF", a=11, b=0, c=31, k=1, label=lab)    # self:disconnect
+    expect(p, 134, "CALL", a=11, b=2, c=1, label=lab)
+    expect(p, 135, "GETFIELD", a=11, b=0, c=32, label=lab)     # self.cond_status
+    expect_const(p, 3, b"net", lab)
+    expect_const(p, 31, b"disconnect", lab)
+    expect_const(p, 32, b"cond_status", lab)
+    targets = jump_targets(p)
+    for pc in (133, 135):
+        if pc in targets:
+            raise PatchError("%s: pc %d is a jump target" % (lab, pc))
+    flag = add_const(p, STR_SHORT, KEEP_AP_FIELD, lab)
+    true_k = add_const(p, LUA_VTRUE, None, lab)
+    nil_k = add_const(p, LUA_VNIL, None, lab)
+    trampoline(p, 133, [abc("SETFIELD", 3, flag, true_k, k=1)], [p.lines[133]], lab)
+    trampoline(p, 135, [abc("SETFIELD", 3, flag, nil_k, k=1)], [p.lines[135]], lab)
+
+
 def patch_repeater(main):
     if main.source != b"@./files/lib/repeater.lua":
         raise PatchError("repeater: unexpected source name %r" % main.source)
@@ -479,12 +585,27 @@ def process(name, data, fixer):
 
 
 def main(argv):
-    if len(argv) != 3:
+    args = argv[1:]
+    keep_ap = "--keep-ap" in args
+    if keep_ap:
+        args.remove("--keep-ap")
+    if len(args) != 2:
         sys.stderr.write(__doc__)
         return 2
-    src, out = Path(argv[1]), Path(argv[2])
+    src, out = Path(args[0]), Path(args[1])
     out.mkdir(parents=True, exist_ok=True)
-    for name, fixer in (("repeater-vendor.lua", patch_vendor), ("repeater.lua", patch_repeater)):
+
+    def vendor(main):
+        patch_vendor(main)
+        if keep_ap:
+            patch_vendor_keep_ap(main)
+
+    def repeater(main):
+        patch_repeater(main)
+        if keep_ap:
+            patch_repeater_keep_ap(main)
+
+    for name, fixer in (("repeater-vendor.lua", vendor), ("repeater.lua", repeater)):
         data = (src / name).read_bytes()
         digest = hashlib.sha256(data).hexdigest()
         if digest != INPUT_SHA256[name]:

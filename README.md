@@ -43,6 +43,16 @@ on anything else.
   upstream wpa_supplicant 2.12.1 the roam gets processed properly, but the
   Wi-Fi driver still disconnects within milliseconds. That part is still
   open.
+- **Sitting still didn't stop the drops.** Overnight on 2 to 3 Dec the Mudi
+  didn't move, and still roamed 16 times and lost its uplink 3 times.
+  - All 3 drops were gl-repeater's own gateway check giving up after about
+    30 seconds without an answer from the venue's gateway. Each one also
+    restarted the Mudi's own access point on the uplink's radio, kicking
+    devices off it.
+  - On 3 Dec we switched off packet-error and background-scan roaming (weak
+    signal, lost beacons and AP steering can still trigger a roam), made the
+    check wait about 2 minutes, and stopped it restarting the Mudi's Wi-Fi
+    ([`stationary-roam/`](stationary-roam/README.md)). Too early to judge.
 
 ## What it looked like
 
@@ -61,7 +71,7 @@ on anything else.
 
 ## What's going wrong
 
-The first four live in GL's repeater manager (`gl-repeater`) and in the
+The first five live in GL's repeater manager (`gl-repeater`) and in the
 Qualcomm script that writes the supplicant's config. They are fixed locally in
 [`gl-repeater-patches/`](gl-repeater-patches/README.md).
 
@@ -90,18 +100,28 @@ Qualcomm script that writes the supplicant's config. They are fixed locally in
    - So the command can stop the guest network instead. Our orphaned
      supplicant ran for about two and a half hours and wrote 13.6 MB of logs.
    - Fix: stop the supplicant explicitly first.
+5. **A quiet gateway restarts the Mudi's own Wi-Fi.**
+   - gl-repeater has a gateway check: it ARP-pings the venue's gateway, and
+     after 15 failed tries 2 seconds apart (about 30 seconds) it tears the
+     uplink down and reconnects.
+   - That teardown also restarts the Mudi's own AP on the uplink's radio, so
+     your devices get kicked off even when the problem is upstream.
+   - All three uplink drops on the night of 2 to 3 Dec came from this check.
+   - Fix 5: keep the AP up for this reconnect. We also raised the limit to 60
+     tries (about 2 minutes) with an option gl-repeater already reads
+     (`repeater.@main[0].inactive_check_cnt`, default 15).
 
 The rest live in the closed-source Wi-Fi driver and in the supplicant binary,
 so there's nothing to patch directly:
 
-5. **The Mudi's own AP has to follow the uplink, and often fails to.** The
+6. **The Mudi's own AP has to follow the uplink, and often fails to.** The
    AP shares a radio with the uplink, so when the uplink changes channel the
    AP has to move with it.
    - The driver logged `Vdev 1 channel switch failed` six times during a
      nine-minute walk, and after each of the three roams we watched on 2 Dec.
    - Clients on that band dropped a few seconds later.
-6. **The supplicant discards firmware roams** ("don't roam", next section).
-7. **The driver disconnects right after a roam even when the supplicant
+7. **The supplicant discards firmware roams** ("don't roam", next section).
+8. **The driver disconnects right after a roam even when the supplicant
    handles it** ([`wpa-supplicant-roam/`](wpa-supplicant-roam/README.md)).
    - Afterwards the router's own view of the link says "disconnected" while
      the firmware keeps passing traffic.
@@ -109,9 +129,10 @@ so there's nothing to patch directly:
      stays harmless.
 
 The firmware also roams more than its settings suggest. The driver config
-has `DisableFwTriggerRoamingByDefault=1`, but in our logs that blocked only
-the low-signal roams. Roams triggered by background scans and by packet
-errors (`PER`) went ahead anyway, and the supplicant dropped them.
+has `DisableFwTriggerRoamingByDefault=1`, but roams triggered by background
+scans and by packet errors (`PER`) went ahead anyway on 1 and 2 Dec, and GL's
+supplicant dropped them. We first thought the setting at least blocked the
+low-signal roams, but overnight on 2 to 3 Dec two of those went through too.
 
 ## The "don't roam" branch
 
@@ -213,13 +234,16 @@ This part is our interpretation; nobody has said why.
 
 | Change | Where | Status (2026-12-03) | Undo |
 |---|---|---|---|
-| gl-repeater fixes 1 to 4 | [`gl-repeater-patches/`](gl-repeater-patches/README.md) | installed since 2026-12-01; files hash-checked as patched on 2026-12-03 | `revert.sh`; a firmware or package upgrade also puts GL's files back |
-| Firmware roaming switch (`DisableFwTriggerRoamingByDefault=0`) | `gl-repeater-patches/router/roaming/` | tried for 15 minutes on 2026-12-01, reverted (every roam became a 10 to 19 s outage) | already undone |
-| Upstream wpa_supplicant 2.12.1 (static build) through a wrapper and a bind mount | [`wpa-supplicant-roam/`](wpa-supplicant-roam/README.md) | installed 2026-12-02 17:20, still in place 2026-12-03 10:47 | `revert.sh`, or reboot |
+| gl-repeater fixes 1 to 4 | [`gl-repeater-patches/`](gl-repeater-patches/README.md) | installed since 2026-12-01 | `revert.sh`; a firmware or package upgrade also puts GL's files back |
+| Firmware roaming switch (`DisableFwTriggerRoamingByDefault=0`) | `gl-repeater-patches/router/roaming/` | tried for 15 minutes on 2026-12-01 with GL's supplicant, reverted (every roam became a 10 to 19 s outage); on again since 2026-12-03 under the stationary-roam change | the stationary-roam `revert.sh` |
+| Upstream wpa_supplicant 2.12.1 (static build) through a wrapper and a bind mount | [`wpa-supplicant-roam/`](wpa-supplicant-roam/README.md) | installed 2026-12-02 17:20; kept across reboots by a boot hook since 2026-12-03 | the stationary-roam `revert.sh` (removes the hook), then this `revert.sh` |
+| Stationary-roam: firmware roams only on weak signal, lost beacons, AP steering (BTM), deauth, PMK timeout or a host request; signal weighs more when picking an AP; gateway check waits about 2 minutes; gl-repeater fix 5 keeps the Mudi's AP up | [`stationary-roam/`](stationary-roam/README.md) | installed 2026-12-03 12:05, confirmed 12:07 | `revert.sh` (reloads the Wi-Fi driver) |
 
 The wrapper checks every config GL writes and falls back to GL's binary if
-upstream can't parse it. A reboot undoes the swap: GL's file is never
-modified, only covered by a bind mount.
+upstream can't parse it. GL's file is never modified, only covered by a bind
+mount. A reboot used to undo the swap; since 3 Dec a boot hook re-applies it,
+but only while GL's binary and the three installed files still have their
+recorded hashes.
 
 ## Where things stand
 
@@ -227,13 +251,28 @@ Overnight with upstream wpa_supplicant (2 Dec 18:00 to 3 Dec 10:47, times
 +0800):
 
 - **Roams:** the firmware started 16 roams, 14 on packet errors and 2 on low
-  signal. 12 succeeded.
+  signal. 12 succeeded. 10 of them went back and forth between the same two
+  APs between 18:07 and 19:35, on a router that never moved.
 - **Warnings and AP moves:** the kernel logged 10 `__cfg80211_roamed`
   warnings, and the Mudi's AP failed to follow the channel 15 times.
-- **Uplink drops:** 3, of 12 to 15 seconds each, at 19:04, 03:20 and 03:21.
-  We haven't looked into their causes yet.
+- **Uplink drops:** 3, at 19:04, 03:20 and 03:21. Each time the gateway had
+  stopped answering for about 30 seconds before gl-repeater's check gave up
+  and reconnected, which took another 12 to 15 seconds.
+  - 19:04 came 2.5 minutes after a packet-error roam moved the uplink from an
+    AP at −37 dBm to one at −66 dBm; the firmware's scoring ranked channel
+    load above signal. Why the gateway then stopped answering isn't pinned
+    down: earlier stays on that AP were fine.
+  - 03:20 and 03:21: the venue's gateway went quiet with no Wi-Fi event on
+    our side. The first reconnect got an address from a different upstream
+    network that passed no traffic, so gl-repeater went round again.
+  - Each reconnect also restarted the Mudi's own AP on the uplink's radio
+    and kicked the devices on it.
 - **At 10:47:** the supplicant still said `DISCONNECTED` and `iw` said "Not
   connected", yet pings out through the uplink interface came back fine.
+
+**3 Dec, 12:05:** we installed the
+[`stationary-roam/`](stationary-roam/README.md) change for exactly this
+case. Too early to judge.
 
 That isn't a like-for-like comparison with the minute-long outages from
 before (different place, different network), and it isn't clean either.
@@ -242,6 +281,8 @@ Still open:
 - Why the driver disconnects right after every roam.
 - Whether the half-connected state survives key renewals and real signal
   loss.
+- Whether the stationary-roam settings stop the back-and-forth roams and the
+  drops.
 
 ## If you have a Mudi 7
 
@@ -265,13 +306,15 @@ If you want to try the fixes, read the folder READMEs first:
   aren't ours to redistribute, so they're not in this repo.
 - **Disruption:** installing or reverting the repeater fixes drops your
   uplink for about 25 seconds, and kicks clients off the Mudi's network on
-  the same band as the uplink.
+  the same band as the uplink. The stationary-roam change reloads the Wi-Fi
+  driver: both of the Mudi's networks go down and the uplink is out for
+  about 40 seconds.
 - **Safety net:** every change has a revert script, and the installers arm
   an automatic revert that fires unless the uplink comes back.
 
 ## What's in here
 
-- [`gl-repeater-patches/`](gl-repeater-patches/README.md): the four
+- [`gl-repeater-patches/`](gl-repeater-patches/README.md): the five
   gl-repeater fixes, plus the tooling around them.
   - A bytecode patcher for GL's compiled Lua (it only accepts GL's exact
     files) and behaviour tests that run GL's original and patched functions
@@ -282,6 +325,9 @@ If you want to try the fixes, read the folder READMEs first:
   static build of upstream wpa_supplicant 2.12.1 for the Mudi 7, the wrapper
   and install scripts, config-compatibility tests against GL's own config
   generator, and the roam results.
+- [`stationary-roam/`](stationary-roam/README.md): the 3 Dec settings for a
+  Mudi that sits still (roam triggers, AP scoring, the gateway check, fix 5,
+  a boot hook), with apply/revert/deploy scripts and sandbox tests.
 - `tools/`: SSH helpers for the router, and `firmware-probe/`, which pulls
   single files out of GL firmware images over HTTP range requests (that's
   how the model comparison was done without downloading whole images).

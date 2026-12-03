@@ -8,6 +8,7 @@ gl-repeater-patches/orig/*
 !gl-repeater-patches/orig/router-sha256-and-versions.txt
 gl-repeater-patches/patched/
 wpa-supplicant-roam/backup/
+stationary-roam/backup/
 # Per-machine files: your router's pinned SSH host key, local tool binaries.
 tools/known_hosts
 tools/bin/

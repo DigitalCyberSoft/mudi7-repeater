@@ -3,7 +3,8 @@
 -- against mocks, once from the original GL bytecode and once patched.
 --
 -- usage: lua test_patches.lua DIR
---   DIR holds {orig,patched}-{check_status,listen_event,disconnect}.luac
+--   DIR holds {orig,patched,keepap}-{check_status,listen_event,disconnect,
+--   inactivity_check}.luac ("keepap" adds fix 5 to "patched")
 
 local dir = assert(arg[1], "usage: lua test_patches.lua DIR")
 local failures = 0
@@ -256,9 +257,11 @@ check(run_listen("patched", { roam_lines[1] }) == "",
 
 ---------------------------------------------------------------- disconnect
 
-local function run_disconnect(kind)
+-- net: the network object handed to disconnect(); default as before.
+-- Returns the shell commands run and the info log lines.
+local function run_disconnect(kind, net)
     local f = load_fn(kind, "disconnect")
-    local cmds = {}
+    local cmds, logs = {}, {}
     local sections = {
         { [".name"] = "wifi2g", network = "lan", device = "wifi0", ifname = "wlan0" },
         { [".name"] = "guest2g", network = "guest", device = "wifi0" },
@@ -282,7 +285,11 @@ local function run_disconnect(kind)
         time = { sleep = function() end, at = function() end },
         uci = { cursor = function() return cursor end },
         file = { access = function(p) return p == "/lib/wifi/qcacld32.sh" end },
-        log = { info = function() end, err = function() end, debug = function() end },
+        log = {
+            info = function(...) logs[#logs + 1] = table.concat({ ... }, " ") end,
+            err = function() end,
+            debug = function() end,
+        },
         _ENV = _G,
         sys = {
             sh = function(cmd)
@@ -291,8 +298,13 @@ local function run_disconnect(kind)
             end,
         },
     })
-    f({ dev = { iface = "wlan3", sid = "wifi0" } })
-    return cmds
+    if net == nil then
+        net = { dev = { iface = "wlan3", sid = "wifi0" } }
+    elseif net == false then
+        net = nil
+    end
+    f(net)
+    return cmds, logs
 end
 
 local function sh_quote(s)
@@ -329,6 +341,89 @@ do
         "orig disconnect: never stops the STA supplicant itself")
     check(run_stubbed(patched[1]) == "init stop wlan3\nwifi multi_down wifi0 wlan3\n",
         "patched disconnect: stops the wlan3 supplicant, then runs the same multi_down")
+end
+
+---------------------------------------------------------------- fix 5: keep the AP
+
+do
+    local function marked()
+        return { dev = { iface = "wlan3", sid = "wifi0" }, mudi_keep_ap = true }
+    end
+    local patched = run_disconnect("patched")
+    local plain = run_disconnect("keepap")
+    check(#plain == #patched, "keepap disconnect, unmarked: same number of commands as patched")
+    for i = 1, #patched do
+        check(plain[i] == patched[i], "keepap disconnect, unmarked: command " .. i .. " unchanged")
+    end
+    local cmds, logs = run_disconnect("keepap", marked())
+    check(#cmds == 1 and cmds[1] == patched[1],
+        "keepap disconnect, marked: only the STA supplicant stop and multi_down run")
+    check(count(cmds, "hostapd_cli") + count(cmds, "multi_up") + count(cmds, "wlan0") == 0,
+        "keepap disconnect, marked: no AP disassociate, multi_down or multi_up")
+    check(index_of(logs, "keep the AP up") ~= nil,
+        "keepap disconnect, marked: logs that it keeps the AP up")
+    check(#run_disconnect("patched", marked()) == #patched,
+        "patched disconnect: the mark alone changes nothing (AP still restarted)")
+    check(#run_disconnect("keepap", false) == #run_disconnect("patched", false),
+        "keepap disconnect: nil network object behaves as before")
+end
+
+local function run_inactivity(kind, reachable)
+    local f = load_fn(kind, "inactivity_check")
+    local ev, rec = recorder()
+    local tm = { set = function(_, t) rec("set", t) end }
+    local net = { ssid = "Lounge", dev = { iface = "wlan4" } }
+    local self = {
+        check_assoc_inactivity_tmr = tm,
+        state = STATES.CONNECTED,
+        net = net,
+        inactivity_check_bound_net = net,
+        inactivity_check_bound_iface = "wlan4",
+        inactivity_check_fail_cnt = 14,
+        inactivity_check_pmf_mode = true,
+        inactivity_check_interval = 1,
+        cfg = { inactive_check_cnt = 15, switch_interval = 30 },
+        cond_status = { signal = function() rec("signal") end },
+    }
+    function self:get_network() return "wwan" end
+    function self:disconnect() rec("disconnect", "mark=" .. tostring(self.net.mudi_keep_ap)) end
+    function self:notify_status() rec("notify_status") end
+    function self:switch(t) rec("switch", t) end
+    bind(f, {
+        states = STATES,
+        stop_assoc_inactivity_check_tmr = function() rec("stop") end,
+        get_wwan_gateway = function() return "192.168.0.1" end,
+        ASSOC_INACTIVITY_INTERVAL = 10,
+        get_assoc_inactivity_check_iface = function() return "wlan4" end,
+        check_gw_arping_status = function() return reachable end,
+        log = {
+            info = function(...) rec("info", ...) end,
+            err = function(...) rec("err", ...) end,
+        },
+    })
+    f(self, tm, { bss = { bssid = "aa:aa:aa:aa:aa:aa" } })
+    return ev, net
+end
+
+do
+    local o_ev = run_inactivity("orig", false)
+    local k_ev, k_net = run_inactivity("keepap", false)
+    check(index_of(o_ev, "^disconnect mark=nil") ~= nil,
+        "orig inactivity check: 15th failure reconnects without marking the network")
+    check(index_of(k_ev, "^disconnect mark=true") ~= nil,
+        "keepap inactivity check: network marked during self:disconnect()")
+    check(k_net.mudi_keep_ap == nil, "keepap inactivity check: mark cleared after the call")
+    check(#o_ev == #k_ev, "keepap inactivity check: same number of steps as orig")
+    for i = 1, #o_ev do
+        if not o_ev[i]:find("^disconnect") then
+            check(o_ev[i] == k_ev[i], "keepap inactivity check: step " .. i .. " unchanged: " .. o_ev[i])
+        end
+    end
+    check(index_of(k_ev, "^switch 0") ~= nil,
+        "keepap inactivity check: still switches straight back to the same network")
+    local o2, k2 = run_inactivity("orig", true), run_inactivity("keepap", true)
+    check(table.concat(o2, "|") == table.concat(k2, "|") and index_of(k2, "^disconnect") == nil,
+        "keepap inactivity check: reachable-gateway path unchanged and never disconnects")
 end
 
 print(failures == 0 and "all tests passed" or (failures .. " test(s) failed"))

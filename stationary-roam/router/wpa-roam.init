@@ -1,0 +1,34 @@
+#!/bin/sh /etc/rc.common
+# Mudi 7 stationary-roam (2026-12-03): re-apply the upstream wpa_supplicant
+# swap at boot, before the Wi-Fi scripts (S10) and gl-repeater (S15) can start
+# a supplicant. Bind-mounts /usr/lib/wpa-roam/wpa_supplicant (the wrapper)
+# over /usr/sbin/wpa_supplicant only while GL's binary and the three trial
+# files still have their installed hashes; otherwise it logs and leaves GL's
+# binary in place. GL's file is never written.
+# Remove: /etc/init.d/wpa-roam disable && rm /etc/init.d/wpa-roam
+START=09
+
+L=/usr/lib/wpa-roam
+T=/usr/sbin/wpa_supplicant
+GL_SHA=f325582fdb0b982867a94dcae3ed1a8bbc06839da1a2204df8a5fb354ae57508
+UP_SHA=380fde74e469200d5640a84fc48645e8ed5ab5e4ba5c955b3259e7b804cae522
+WRAP_SHA=0a1d425b4518a69a742110e61738e590b5ed4de2004780bd28d967e585be69ac
+
+sha() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
+
+start() {
+    if grep -q " $T " /proc/mounts; then
+        return 0
+    fi
+    if [ "$(sha "$T")" != "$GL_SHA" ] || [ "$(sha "$L/qcacld/wpa_supplicant")" != "$GL_SHA" ] ||
+        [ "$(sha "$L/upstream/wpa_supplicant")" != "$UP_SHA" ] ||
+        [ "$(sha "$L/wpa_supplicant")" != "$WRAP_SHA" ]; then
+        logger -t wpa-roam "boot: files differ from the installed ones; GL's wpa_supplicant stays"
+        return 0
+    fi
+    if mount -o bind "$L/wpa_supplicant" "$T"; then
+        logger -t wpa-roam "boot: upstream wpa_supplicant swap applied"
+    else
+        logger -t wpa-roam "boot: bind mount failed; GL's wpa_supplicant stays"
+    fi
+}
