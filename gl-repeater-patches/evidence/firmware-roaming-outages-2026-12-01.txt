@@ -1,0 +1,31 @@
+Firmware roaming (change 5) was on from 2026-12-01 14:37:55 to 14:53:16.
+Every firmware roam ended in a driver disconnect. The Mudi's wpa_supplicant
+(GL's wpa-supplicant-qcacld build) drops roam events; see
+wpa_supplicant-dont-roam.md.
+Excerpt of /etc/sys_log (kernel lines shortened to the wlan message). The
+network name and BSSIDs are placeholders: 02:00:00:05:00:NN and
+02:00:00:24:00:NN are the 5 GHz and 2.4 GHz radios of lounge AP NN.
+
+14:40:36 wlan4: Roam with 02:00:00:05:00:02 "Lounge" is SUCCESS
+14:40:36 gl-repeater: disconnected from Lounge 02:00:00:05:00:01
+14:40:36 wlan4: locally-generated disconnect 02:00:00:05:00:02 src 9 reason:0
+14:40:37 gl-repeater: connected to Lounge 02:00:00:05:00:01
+14:40:42 firewall: ifdown of wwan / 14:40:46 ifup of wwan (wlan4)
+14:42:57 wlan4: Roam with 02:00:00:05:00:02 ... is SUCCESS
+14:42:57 gl-repeater: disconnected from ... 02:00:00:05:00:01
+14:43:02 gl-repeater: disconnected ... confirmed; connecting to bss 02:00:00:05:00:04 149
+14:43:07 firewall: ifdown of wwan / 14:43:11 ifup of wwan (wlan4)
+14:44:52 wlan4: Roam with 02:00:00:05:00:02 ... is SUCCESS
+14:44:53 wlan4: locally-generated disconnect 02:00:00:05:00:02 src 9 reason:0
+14:44:57 gl-repeater: disconnected ... confirmed; connecting to bss 02:00:00:24:00:01 11 (2.4 GHz)
+14:45:01 firewall: ifdown of wwan / 14:45:11 ifup of wwan (wlan3)
+14:47:12 wlan3: Roam with 02:00:00:05:00:08 ... is SUCCESS
+14:47:13 wlan3: locally-generated disconnect 02:00:00:05:00:08 src 9 reason:0
+14:47:14 gl-repeater: connected to ... 02:00:00:24:00:01
+14:47:19 firewall: ifdown of wwan / 14:47:24 ifup of wwan (wlan3)
+
+Uplink outages: about 10 s, 14 s, 19 s and 12 s; 4 in 15 minutes.
+For comparison, fixes 1 to 4 alone (14:15:22 to 14:37:00): no disconnects.
+
+Revert: 14:53:16 ini restored, driver reloaded, APs and uplink back at 14:54:01.
+14:53:57 driver: "ROAM: send FW disable trigger roaming vdev=2 usr_disabled=0 ini_default_disable=1".

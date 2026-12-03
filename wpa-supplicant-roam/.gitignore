@@ -1,0 +1,5 @@
+# downloads, toolchain and build trees; build.sh recreates them from pinned
+# hashes, and out/ is byte-identical on every build (sha256 in README.md)
+cache/
+build/
+out/

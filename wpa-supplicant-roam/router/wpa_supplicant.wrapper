@@ -1,0 +1,42 @@
+#!/bin/sh
+# Mudi 7 roaming trial (2026-12-02). apply.sh installs this as
+# /usr/lib/wpa-roam/wpa_supplicant and bind-mounts it over
+# /usr/sbin/wpa_supplicant; a reboot or revert.sh removes the mount.
+#
+# GL starts the STA supplicant as
+#   ujail ... -- /usr/sbin/wpa_supplicant -Dnl80211 -i<if> -P <pid> -f <log> -d -c <conf>
+# This runs upstream wpa_supplicant 2.12.1 when a dry run shows it parses the
+# config GL just wrote (it prints "Priority group" only after a successful
+# parse; the dry run then fails at the non-existent interface). Anything else,
+# including a config upstream rejects (for example sta_mld_addr from an MLO
+# setup, or "pairwise=" with no value), starts GL's Qualcomm build instead.
+L=/usr/lib/wpa-roam
+conf=
+prev=
+for a in "$@"; do
+    [ "$prev" = "-c" ] && conf=$a
+    case "$a" in -c?*) conf=${a#-c} ;; esac
+    prev=$a
+done
+
+to=
+command -v timeout >/dev/null 2>&1 && to="timeout 10"
+use=qcacld
+if [ -n "$conf" ]; then
+    check=$($to "$L/upstream/wpa_supplicant" -d -c "$conf" -i wpa-roam-chk -D nl80211 2>&1)
+    case "$check" in
+        *"Failed to read or parse configuration"*) why="upstream rejects $conf" ;;
+        *"Priority group"*) use=upstream ;;
+        *) why="upstream dry run gave no parse result for $conf" ;;
+    esac
+else
+    why="no -c argument"
+fi
+
+if [ "$use" = upstream ]; then
+    logger -t wpa-roam "starting upstream wpa_supplicant 2.12.1: $*"
+    # -t: timestamps in the -f debug log (GL's build logs none)
+    exec "$L/upstream/wpa_supplicant" -t "$@"
+fi
+logger -t wpa-roam "$why; starting GL's wpa_supplicant: $*"
+exec "$L/qcacld/wpa_supplicant" "$@"

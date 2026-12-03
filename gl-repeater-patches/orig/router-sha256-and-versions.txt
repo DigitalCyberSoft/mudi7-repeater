@@ -1,0 +1,8 @@
+dec8c469c32a779e1300e62b9119b0fb4235fe18614fce0889df4c279576c991  /usr/local/lib/lua/5.4/gl/repeater.lua
+8612a60520b90d3ef88e3f3d9c7ce00d3e4ed0d749247051a255ab3dba6ca5c5  /usr/local/lib/lua/5.4/gl/repeater-vendor.lua
+59e4d61ebf27cbf3879b21b8a8d70f3b25ea7265156e6762b70ddd4ee4470700  /lib/wifi/wpa_supplicant.sh
+-rwxrwxr-x    1 root     root         20154 2024-07-16 06:14:18 +0800 /lib/wifi/wpa_supplicant.sh
+-rw-r--r--    1 root     root         32667 2024-07-16 06:14:18 +0800 /usr/local/lib/lua/5.4/gl/repeater-vendor.lua
+-rw-r--r--    1 root     root         53751 2024-07-16 06:14:18 +0800 /usr/local/lib/lua/5.4/gl/repeater.lua
+gl-sdk4-repeater-v2 - git-2026.218.35957-775d1bf-1
+wlan-uci - 1.0-1

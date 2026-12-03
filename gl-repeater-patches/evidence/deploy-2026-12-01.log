@@ -1,0 +1,7 @@
+2026-12-01 14:14:59 dead-man armed: GL originals return in 420 s unless this deploy confirms
+apply: patched files in place
+2026-12-01 14:14:59 stopping leftover wpa_supplicant instance wlan3 (interface gone)
+{ "name": "wpa-supplicant_qcacld.init", "instance": "wlan3" }
+2026-12-01 14:14:59 restarting gl-repeater
+2026-12-01 14:15:26 new gl-repeater [27711] connected and the uplink answers ping; re-checking in 20 s
+2026-12-01 14:15:47 confirmed: patches stay

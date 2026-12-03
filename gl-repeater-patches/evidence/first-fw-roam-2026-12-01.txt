@@ -1,0 +1,52 @@
+# The first firmware roam under GL's wpa_supplicant, 2026-12-01 14:40:36 (+0800).
+# Network name, BSSIDs and the Mudi's MAC are replaced with placeholders:
+# 02:00:00:05:00:NN / 02:00:00:24:00:NN = 5 GHz / 2.4 GHz radio of lounge AP NN,
+# 02:00:00:ee:00:01 = the Mudi's uplink interface.
+
+## kernel and gl-repeater, 2026-12-01 14:40:35-14:40:47 (from /etc/sys_log)
+Tue Dec  1 14:40:36 2026 K: [21725:I:OSIF] wlan4(vdevid-2): 02:00:00:ee:00:01 Roam with 02:00:00:05:00:02 "Lounge" is SUCCESS, cmid 0xf020002
+Tue Dec  1 14:40:36 2026 daemon.err gl-repeater[24726]: (repeater.lua:922) disconnected from Lounge 02:00:00:05:00:01
+Tue Dec  1 14:40:36 2026 K: [21725:I:OSIF] wlan4(vdevid-2): 02:00:00:ee:00:01 locally-generated disconnect 02:00:00:05:00:02 cmid 0xd020003 src 9 reason:0 Unknown vendor:0
+Tue Dec  1 14:40:36 2026 K: [21725:I:WMI] send_vdev_start_cmd_tlv: vdev_id 2 freq 2412 chanmode 21 ch_info: 0x15 is_dfs 0 beacon interval 100 dtim 0 center_chan 2412 center_freq2 0 reg_info_1: 0x14000
+Tue Dec  1 14:40:37 2026 K: [21725:I:CMN_MLME] cm_roam_switch_to_init: dual_sta_roam_active:1, sta concurrency on different mac:0, state:0
+Tue Dec  1 14:40:37 2026 daemon.info gl-repeater[24726]: (repeater-nl80211.lua:197) ifname wlan4 mtu nil
+Tue Dec  1 14:40:37 2026 daemon.info gl-repeater[24726]: (repeater.lua:896) connected to Lounge 02:00:00:05:00:01
+Tue Dec  1 14:40:37 2026 daemon.info gl-repeater[24726]: (repeater.lua:339) Stop the connection inactivity check for  Lounge wlan4
+Tue Dec  1 14:40:37 2026 daemon.info gl-repeater[24726]: (repeater.lua:481) Start the connection inactivity check for Lounge wlan4 check iface: wlan4 PMF: false interval: 10s
+Tue Dec  1 14:40:37 2026 K: [21725:I:WMI] send_vdev_start_cmd_tlv: vdev_id 1 freq 5785 chanmode 26 ch_info: 0x1a is_dfs 0 beacon interval 100 dtim 1 center_chan 5775 center_freq2 0 reg_info_1: 0xe0000
+Tue Dec  1 14:40:37 2026 daemon.info gl-repeater[24726]: (repeater.lua:909) [no-ip] schedule recover check delay: 15 ip_wait_time: 15
+Tue Dec  1 14:40:38 2026 K: [21725:I:WMI] send_vdev_start_cmd_tlv: vdev_id 0 freq 2412 chanmode 31 ch_info: 0x1f is_dfs 0 beacon interval 100 dtim 1 center_chan 2412 center_freq2 0 reg_info_1: 0x14000
+Tue Dec  1 14:40:39 2026 daemon.err gl-repeater[24726]: (repeater-nl80211.lua:877) hapdctl_connect: /var/run/hostapd-wlan0.conf" not exist
+Tue Dec  1 14:40:41 2026 daemon.info gl-repeater[24726]: (repeater.lua:2399) interface "wwan" up
+Tue Dec  1 14:40:42 2026 user.notice firewall: Reloading firewall due to ifdown of wwan ()
+Tue Dec  1 14:40:46 2026 daemon.info gl-repeater[24726]: (repeater-portal.lua:726) portal detecting...
+Tue Dec  1 14:40:46 2026 user.notice firewall: Reloading firewall due to ifup of wwan (wlan4)
+Tue Dec  1 14:40:47 2026 daemon.info gl-repeater[24726]: (repeater-portal.lua:758) not found portal
+
+## wpa_supplicant-wlan4.log around the roam
+nl80211: Ignore unsupported QCA vendor event 165
+nl80211: Drv Event 103 (NL80211_CMD_VENDOR) received for wlan4
+nl80211: Vendor event: wiphy=1 vendor_id=0x1374 subcmd=51
+nl80211: Pending roam indication, delay processing roam+auth vendor event
+nl80211: Drv Event 103 (NL80211_CMD_VENDOR) received for wlan4
+nl80211: Vendor event: wiphy=1 vendor_id=0x1374 subcmd=226
+nl80211: Ignore unsupported QCA vendor event 226
+nl80211: Drv Event 103 (NL80211_CMD_VENDOR) received for wlan4
+nl80211: Vendor event: wiphy=1 vendor_id=0x1374 subcmd=165
+nl80211: Ignore unsupported QCA vendor event 165
+nl80211: Drv Event 47 (NL80211_CMD_ROAM) received for wlan4
+nl80211: Process pending roam+auth vendor event
+nl80211: Key management roam+auth vendor event received
+  * roam BSSID 02:00:00:05:00:02
+nl80211: Ignore connect event (cmd=47) don't roam
+nl80211: Drv Event 48 (NL80211_CMD_DISCONNECT) received for wlan4
+nl80211: Disconnect event
+wlan4: Event DEAUTH (11) received
+wlan4: Deauthentication notification
+wlan4:  * reason 2 (PREV_AUTH_NOT_VALID)
+Deauthentication frame IE(s) - hexdump(len=0): [NULL]
+wlan4: CTRL-EVENT-DISCONNECTED bssid=02:00:00:24:00:02 reason=2
+wlan4: Auto connect enabled: try to reconnect (wps=0/0 wpa_state=9)
+wlan4: Setting scan request: 0.100000 sec
+wlan4: Added BSSID 02:00:00:24:00:02 into ignore list, ignoring for 10 seconds
+224452:wlan4: CTRL-EVENT-CONNECTED - Connection to 02:00:00:24:00:02 completed [id=0 id_str=]

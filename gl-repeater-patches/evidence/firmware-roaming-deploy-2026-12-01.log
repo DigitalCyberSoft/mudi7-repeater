@@ -1,0 +1,35 @@
+2026-12-01 14:36:49 dead-man armed: original ini and a driver reload in 600 s unless confirmed
+roam-set: /etc/misc/wifi/WCNSS_qcom_cfg.ini now DisableFwTriggerRoamingByDefault=0
+2026-12-01 14:36:49 reloading the Wi-Fi driver
+2026-12-01 14:36:57 gl-repeater stopped and wifi idle after 7s
+cfg80211tool.1: unrecognized option: mcastenhance
+parseCmdinputs:1263 Unsupported Command 
+cfg80211tool.1: unrecognized option: value0
+cfg80211tool.1: unrecognized option: mcastenhance
+Unknown Command : 25
+Unknown Command : 4
+Unknown Command : 25
+Unknown Command : 3
+cfg80211tool.1: unrecognized option: mcastenhance
+parseCmdinputs:1263 Unsupported Command 
+cfg80211tool.1: unrecognized option: value0
+cfg80211tool.1: unrecognized option: mcastenhance
+Unknown Command : 25
+Unknown Command : 4
+Unknown Command : 25
+Unknown Command : 3
+sh: out of range
+Command failed: ubus call network.device set_state {"name":"wlan0", "defer":true} (Not found)
+Command failed: ubus call network.device set_state {"name":"wlan0", "defer":true} (Not found)
+Command failed: ubus call network.device set_state {"name":"wlan0", "defer":true} (Not found)
+sh: 1: unknown operand
+sh: 1: unknown operand
+sh: 1: unknown operand
+Command failed: ubus call network.device set_state {"name":"wlan0", "defer":false} (Not found)
+sh: ax: unknown operand
+sh: ac: unknown operand
+sh: ax: unknown operand
+sh: ac: unknown operand
+2026-12-01 14:37:13 wifi up exited with 1
+2026-12-01 14:37:34 APs up, gl-repeater [24726] connected, uplink answers ping; re-checking in 20 s
+2026-12-01 14:37:55 confirmed: firmware roaming stays enabled

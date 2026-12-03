@@ -1,0 +1,297 @@
+# Mudi 7 repeater mode: why the uplink keeps dropping, and what we're doing about it
+
+This repo holds notes, fixes and evidence from running a GL.iNet Mudi 7
+(GL-E5800, firmware 4.10.4) as a travel router in repeater mode. In that mode
+it joins the venue's Wi-Fi and shares it with my own devices.
+
+In places with lots of access points under one network name, like the
+airport lounge where most of this was measured, it kept losing that uplink,
+and browsers kept throwing "DNS not found" errors. This is what we found when
+we took it apart, what we changed on our unit, and what's still broken.
+
+Not affiliated with GL.iNet. Everything here was done on one Mudi 7 running
+firmware 4.10.4, and the install scripts check file hashes and refuse to run
+on anything else.
+
+## The short version
+
+- **The "DNS errors" weren't really DNS.** They were the Wi-Fi uplink
+  dropping. While the uplink is down, the router's DNS server has nobody to
+  ask, so every lookup fails and the browser blames DNS.
+- **GL's repeater locks the uplink to a single access point.** A venue might
+  run dozens of APs under the same name, but the Mudi sticks to the one it
+  picked.
+  - When that AP fades, the Mudi can't step over to the next one. It waits
+    for GL's repeater manager to notice, blacklist the AP, rescan and
+    reconnect.
+  - That cost about a minute per drop. Once, a bug made it hang for 11
+    minutes.
+- **The Mudi 7's wpa_supplicant throws roams away.** The Wi-Fi chip's
+  firmware moves to a better AP on its own. The supplicant (the program that
+  handles the Wi-Fi login) discards that news with a log line that literally
+  says "don't roam", and then the driver disconnects.
+  - That code is recent: an older build of the same package, still on GL's
+    own download server, doesn't have it.
+- **It's not a GL-wide thing.** We checked seven other current GL firmware
+  images.
+  - Only one of them, the Slate 7, has a Wi-Fi stack that could use such a
+    branch, and its supplicant doesn't have it.
+  - On the other six it would have nothing to act on.
+  - The "no roaming makes sense for routers without a battery" theory
+    doesn't hold up (details below).
+- **A supplicant that accepts roams doesn't fully fix it either.** With
+  upstream wpa_supplicant 2.12.1 the roam gets processed properly, but the
+  Wi-Fi driver still disconnects within milliseconds. That part is still
+  open.
+
+## What it looked like
+
+- **Long uplink outages:** about a minute whenever the uplink AP changed.
+  One outage lasted 651 seconds and only ended when the repeater was switched
+  off and on by hand.
+- **Walking through an airport terminal:** in nine minutes the router's DNS
+  server logged "no servers found" seven times, and the longest uplink gap
+  was 85 seconds
+  ([evidence](gl-repeater-patches/evidence/airport-walk-2026-12-01.md)).
+- **Clients falling off the Mudi's 5 GHz network:** this happened 5 to 6
+  seconds after the Mudi's AP failed to follow the uplink to a new channel.
+- **Firmware roaming switched on as a test:** 4 outages of 10 to 19 seconds
+  in 15 minutes, one per roam
+  ([evidence](gl-repeater-patches/evidence/firmware-roaming-outages-2026-12-01.txt)).
+
+## What's going wrong
+
+The first four live in GL's repeater manager (`gl-repeater`) and in the
+Qualcomm script that writes the supplicant's config. They are fixed locally in
+[`gl-repeater-patches/`](gl-repeater-patches/README.md).
+
+1. **The uplink is pinned to one AP.**
+   - gl-repeater writes the chosen AP's BSSID into the Wi-Fi config.
+   - The script that writes wpa_supplicant's config turns that into
+     `bssid=`, which means "this AP and no other". All 44 connections in our
+     log from before the fix went out pinned.
+   - Fix: write `bssid_hint=` instead, which is a preference rather than a
+     requirement.
+2. **A connection attempt can wait forever.**
+   - gl-repeater cancels its 35-second connect timeout every time its status
+     loop wakes up, even when the wake-up carries no news.
+   - Two of its recovery paths react to the same drop, and one of them wakes
+     the other's fresh attempt with nothing to report. That attempt then
+     waits with no timeout at all: the 11-minute outage.
+   - Fix: cancel the timeout only when a real event arrives.
+3. **Disconnects from the AP actually in use are ignored.**
+   - gl-repeater only listens for disconnects that name the AP it asked for.
+     Once the supplicant may pick a different AP (fix 1), those disconnects
+     would go unnoticed.
+   - Fix: accept them once the attempt has connected.
+4. **Switching bands can leave the old supplicant running.**
+   - The teardown command stops the first Wi-Fi interface with a matching
+     name, and gl-repeater gives the guest networks those same names.
+   - So the command can stop the guest network instead. Our orphaned
+     supplicant ran for about two and a half hours and wrote 13.6 MB of logs.
+   - Fix: stop the supplicant explicitly first.
+
+The rest live in the closed-source Wi-Fi driver and in the supplicant binary,
+so there's nothing to patch directly:
+
+5. **The Mudi's own AP has to follow the uplink, and often fails to.** The
+   AP shares a radio with the uplink, so when the uplink changes channel the
+   AP has to move with it.
+   - The driver logged `Vdev 1 channel switch failed` six times during a
+     nine-minute walk, and after each of the three roams we watched on 2 Dec.
+   - Clients on that band dropped a few seconds later.
+6. **The supplicant discards firmware roams** ("don't roam", next section).
+7. **The driver disconnects right after a roam even when the supplicant
+   handles it** ([`wpa-supplicant-roam/`](wpa-supplicant-roam/README.md)).
+   - Afterwards the router's own view of the link says "disconnected" while
+     the firmware keeps passing traffic.
+   - It works, but it's a strange state, and we don't know yet how long it
+     stays harmless.
+
+The firmware also roams more than its settings suggest. The driver config
+has `DisableFwTriggerRoamingByDefault=1`, but in our logs that blocked only
+the low-signal roams. Roams triggered by background scans and by packet
+errors (`PER`) went ahead anyway, and the supplicant dropped them.
+
+## The "don't roam" branch
+
+### What it is
+
+In the nl80211 layer of the Mudi 7's wpa_supplicant (package
+`wpa-supplicant-qcacld` 1.0-1), the function that handles connect events has
+an extra check that upstream doesn't. Reconstructed from the disassembly:
+
+```c
+if (cmd == NL80211_CMD_ROAM) {      /* not in upstream hostap */
+        wpa_printf(MSG_DEBUG, "nl80211: Ignore connect event (cmd=%d) don't roam", cmd);
+        return;
+}
+```
+
+The check reads nothing but the event type: no setting, no driver flag. The
+same code is inlined into the handler for Qualcomm's roam event, so both
+ways the driver reports a roam are dropped
+([disassembly notes](gl-repeater-patches/evidence/wpa_supplicant-dont-roam.md)).
+
+### Was it put there on purpose?
+
+Somebody wrote it on purpose: it's a separate branch with its own new log
+message. The timeline:
+
+- GL's public package feed for the Mudi 7 has an older build of the same
+  package, with its source dated 2025-09-04. That build has no "don't roam"
+  string, and its code goes straight on to upstream's roam handling.
+- The build in firmware 4.10.4 has its source dated 2026-03-23, and it has
+  the branch.
+
+So it arrived between September 2025 and March 2026. The package is built by
+GL from Quectel's SDK for the 5G module inside the Mudi 7: its metadata
+points at `quectel-rg650v/quectel/src/external/wpa_supplicant_8`.
+
+Whether the branch came from Qualcomm, Quectel or GL can't be told from the
+binaries. None of the E5800 release notes on GL's download server (4.8.1 to
+4.10.4) mentions roaming.
+
+### Do they use it on every model?
+
+No. We pulled the Wi-Fi bits out of the current firmware of seven other GL
+routers ([full notes](gl-repeater-patches/evidence/dont-roam-across-models-2026-12-03.md)):
+
+| Model | Uplink stack | "don't roam"? |
+|---|---|---|
+| Mudi 7 (GL-E5800), 4.10.4 | Qualcomm qcacld (roams in firmware), supplicant built from Quectel's SDK | **yes** |
+| Slate 7 (GL-BE3600), 4.10.3 | Qualcomm QSDK, Qualcomm's own supplicant | no |
+| Slate AX (GL-AXT1800), 4.8.5 | ath11k + OpenWrt `wpad` | can't apply |
+| Slate Plus (GL-A1300), 4.5.24 | ath10k + OpenWrt `wpad` | can't apply |
+| Mudi / Mudi V2 (GL-E750, GL-E750V2), 4.3.31 | ath9k + ath10k + OpenWrt `wpad` | can't apply |
+| Flint 2 (GL-MT6000), Beryl AX (GL-MT3000), Puli AX (GL-XE3000) | MediaTek `mt_wifi`, no wpa_supplicant for the uplink | n/a |
+
+"Can't apply" means that on those Linux-standard (mac80211) drivers, the
+supplicant makes the roaming decisions itself. Upstream ignores the driver's
+connect and roam events there entirely, so a branch that drops them would
+change nothing.
+
+### The battery theory
+
+The idea: GL might ship "no roaming" everywhere because it's a sensible
+default for a router that never moves, and the battery-powered Mudi 7 got
+it by accident. The evidence points the other way:
+
+- The only device with the branch is the Mudi 7, which has a battery.
+- The battery-powered Mudi V2 (7000 mAh) and Puli AX (6400 mAh) don't get
+  this behaviour: their Wi-Fi stacks never hand the supplicant a firmware
+  roam to drop.
+- The Slate 7 (no battery, and the closest relative: also Qualcomm, also
+  Wi-Fi 7) runs Qualcomm's own supplicant without it.
+- An older build of the Mudi 7's own supplicant didn't have it either.
+
+### What the Mudi V2 does share
+
+You'd expect the Mudi V2 to have the same problem, and half of it is there.
+
+- The V2's repeater (firmware 4.3.31) also writes the chosen AP's BSSID into
+  the uplink config, and OpenWrt's config generator turns that into the same
+  hard `bssid=` pin. So the V2 should also cling to a fading AP until the
+  repeater gives up and rescans.
+- The roam-dropping half can't happen there: its ath9k/ath10k radios don't
+  roam in firmware, and its supplicant is OpenWrt's.
+
+This is read from the V2's firmware, not tested on a V2.
+
+### Why would anyone want no roaming here?
+
+This part is our interpretation; nobody has said why.
+
+- On the Mudi 7 the uplink and the Mudi's own AP share a radio. When the
+  uplink roams to an AP on another channel, the AP has to move too, and we
+  watched that move fail repeatedly, knocking clients off.
+- A "never roam" rule would be a blunt way to avoid that.
+- But the firmware still roams on some triggers. So in practice you get the
+  disconnect without the roam: the worst of both.
+
+## What we've changed on our unit
+
+| Change | Where | Status (2026-12-03) | Undo |
+|---|---|---|---|
+| gl-repeater fixes 1 to 4 | [`gl-repeater-patches/`](gl-repeater-patches/README.md) | installed since 2026-12-01; files hash-checked as patched on 2026-12-03 | `revert.sh`; a firmware or package upgrade also puts GL's files back |
+| Firmware roaming switch (`DisableFwTriggerRoamingByDefault=0`) | `gl-repeater-patches/router/roaming/` | tried for 15 minutes on 2026-12-01, reverted (every roam became a 10 to 19 s outage) | already undone |
+| Upstream wpa_supplicant 2.12.1 (static build) through a wrapper and a bind mount | [`wpa-supplicant-roam/`](wpa-supplicant-roam/README.md) | installed 2026-12-02 17:20, still in place 2026-12-03 10:47 | `revert.sh`, or reboot |
+
+The wrapper checks every config GL writes and falls back to GL's binary if
+upstream can't parse it. A reboot undoes the swap: GL's file is never
+modified, only covered by a bind mount.
+
+## Where things stand
+
+Overnight with upstream wpa_supplicant (2 Dec 18:00 to 3 Dec 10:47, times
++0800):
+
+- **Roams:** the firmware started 16 roams, 14 on packet errors and 2 on low
+  signal. 12 succeeded.
+- **Warnings and AP moves:** the kernel logged 10 `__cfg80211_roamed`
+  warnings, and the Mudi's AP failed to follow the channel 15 times.
+- **Uplink drops:** 3, of 12 to 15 seconds each, at 19:04, 03:20 and 03:21.
+  We haven't looked into their causes yet.
+- **At 10:47:** the supplicant still said `DISCONNECTED` and `iw` said "Not
+  connected", yet pings out through the uplink interface came back fine.
+
+That isn't a like-for-like comparison with the minute-long outages from
+before (different place, different network), and it isn't clean either.
+Still open:
+
+- Why the driver disconnects right after every roam.
+- Whether the half-connected state survives key renewals and real signal
+  loss.
+
+## If you have a Mudi 7
+
+To see whether yours does the same, run on the router. The uplink interface
+name changes between `wlan3`, `wlan4` and `wlan5`, hence the wildcard:
+
+```sh
+# pinned connects
+grep -h 'Limit connection to BSSID' /data/vendor/wifi/wpa_supplicant-wlan*.log | tail -3
+# roams thrown away
+grep -h "don't roam" /data/vendor/wifi/wpa_supplicant-wlan*.log | tail -3
+# firmware roams and their outcome
+grep -E 'ROAM_TRIGGER|ROAM_RESULT' /etc/sys_log | tail -5
+```
+
+If you want to try the fixes, read the folder READMEs first:
+
+- **Firmware:** everything targets firmware 4.10.4, and the scripts refuse
+  other versions.
+- **GL's files:** you'll need to copy GL's files off your own router. They
+  aren't ours to redistribute, so they're not in this repo.
+- **Disruption:** installing or reverting the repeater fixes drops your
+  uplink for about 25 seconds, and kicks clients off the Mudi's network on
+  the same band as the uplink.
+- **Safety net:** every change has a revert script, and the installers arm
+  an automatic revert that fires unless the uplink comes back.
+
+## What's in here
+
+- [`gl-repeater-patches/`](gl-repeater-patches/README.md): the four
+  gl-repeater fixes, plus the tooling around them.
+  - A bytecode patcher for GL's compiled Lua (it only accepts GL's exact
+    files) and behaviour tests that run GL's original and patched functions
+    under stock Lua 5.4.
+  - Router install/revert scripts with an automatic revert.
+  - The firmware-roaming experiment, and the evidence notes.
+- [`wpa-supplicant-roam/`](wpa-supplicant-roam/README.md): a reproducible
+  static build of upstream wpa_supplicant 2.12.1 for the Mudi 7, the wrapper
+  and install scripts, config-compatibility tests against GL's own config
+  generator, and the roam results.
+- `tools/`: SSH helpers for the router, and `firmware-probe/`, which pulls
+  single files out of GL firmware images over HTTP range requests (that's
+  how the model comparison was done without downloading whole images).
+
+## What's not in here, and why
+
+- **GL's and Qualcomm's files:** the compiled Lua modules, the
+  `wpa_supplicant.sh` config script (marked "Confidential and Proprietary"
+  by Qualcomm) and GL's wpa_supplicant binary. The READMEs explain how to
+  copy them from your own router, and the hashes to check them against.
+- **Raw router logs:** they identify networks, devices and places. The notes
+  quote the lines that matter, with network names, BSSIDs and device
+  addresses swapped for placeholders (`02:00:00:...`).

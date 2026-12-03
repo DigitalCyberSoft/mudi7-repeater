@@ -1,0 +1,13 @@
+# The router password lives in /tmp/mudi.txt (see tools/mudi-ssh.sh); a copy
+# placed in this folder must never be committed.
+mudi.txt
+__pycache__/
+# Files copied from your own router (GL.iNet and Qualcomm code, GL's
+# wpa_supplicant binary). Keep them local: they are not ours to publish.
+gl-repeater-patches/orig/*
+!gl-repeater-patches/orig/router-sha256-and-versions.txt
+gl-repeater-patches/patched/
+wpa-supplicant-roam/backup/
+# Per-machine files: your router's pinned SSH host key, local tool binaries.
+tools/known_hosts
+tools/bin/

@@ -1,0 +1,13 @@
+--- orig/wpa_supplicant.sh	2026-12-01 13:59:45.383574800 +0800
++++ patched/wpa_supplicant.sh	2026-12-01 14:05:25.061679540 +0800
+@@ -504,7 +504,9 @@
+ 	config_get bridge "$vif" bridge
+ 	config_get ssid "$vif" ssid
+ 	config_get bssid "$vif" bssid
+-	bssid=${bssid:+"bssid=$bssid"}
++	# Mudi 7 local patch 2026-12-01: pass the UCI bssid as a hint, not a pin, so
++	# the driver (driver-based BSS selection) can roam within the ESS.
++	bssid=${bssid:+"bssid_hint=$bssid"}
+ 
+ 	config_get pmf "$vif" ieee80211w 0
+ 	config_get_bool wps_pbc "$vif" wps_pbc 0

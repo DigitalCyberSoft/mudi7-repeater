@@ -1,0 +1,10 @@
+2026-12-02 17:19:45 dead-man armed: GL's wpa_supplicant returns in 420 s unless this deploy confirms
+apply: only ? KiB free under /usr/lib; refusing
+2026-12-02 17:19:46 apply refused; nothing was changed
+2026-12-02 17:20:50 stopped the dead-man of an earlier run
+2026-12-02 17:20:50 dead-man armed: GL's wpa_supplicant returns in 420 s unless this deploy confirms
+apply: upstream parses /data/vendor/wifi/wpa_supplicant-wlan3.conf
+apply: /usr/sbin/wpa_supplicant now runs /usr/lib/wpa-roam/wpa_supplicant
+2026-12-02 17:20:50 restarting gl-repeater
+2026-12-02 17:21:22 new gl-repeater [28655] connected, uplink answers ping, wlan3 supplicant is ; re-checking in 20 s
+2026-12-02 17:21:43 confirmed, but wlan3 runs : the wrapper fell back for this network (see syslog tag wpa-roam)
