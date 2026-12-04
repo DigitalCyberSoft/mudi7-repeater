@@ -129,6 +129,15 @@ Router clock (+0800):
   `../supplicant-fix` and `../roam-fixes-2`.
 - `test/apply-revert-test.sh`: 19 checks per shell (57 with ash, dash and
   bash).
+- 20:22: `../climb-back` changed this kit's `roam_triggers=0x4260C` to
+  `0x4261C` (adds the high-RSSI trigger, 2.4 GHz back to 5 GHz). The ini is
+  then neither of this kit's pinned files, so `ini-set.sh restore` refuses:
+  run `../climb-back/router/revert.sh` first.
+- 21:33: `../early-fallback` added `rssi_pref_5g_rssi_thresh=70` on top of
+  climb-back's ini (and set the Wi-Fi country to AU).
+- 22:19: `../fallback-tune` changed that threshold to 65 and RoamRssiDiff
+  to 3. Revert order: fallback-tune, early-fallback, climb-back, then this
+  kit.
 
 ## Judging
 

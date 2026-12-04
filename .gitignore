@@ -9,6 +9,9 @@ gl-repeater-patches/orig/*
 gl-repeater-patches/patched/
 wpa-supplicant-roam/backup/
 stationary-roam/backup/
+climb-back/backup/
+early-fallback/backup/
+fallback-tune/backup/
 # Per-machine files: your router's pinned SSH host key, local tool binaries.
 tools/known_hosts
 tools/bin/

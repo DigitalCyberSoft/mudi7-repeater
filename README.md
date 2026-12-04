@@ -72,6 +72,36 @@ on anything else.
     signal, lost beacons and AP steering can still trigger a roam), made the
     check wait about 2 minutes, and stopped it restarting the Mudi's Wi-Fi
     ([`stationary-roam/`](stationary-roam/README.md)). Too early to judge.
+- **A roam to 6 GHz cost the Mudi its 5 GHz AP.** On a walk on 3 Dec the
+  uplink's first roam went to a 6 GHz AP, and in the same second the driver
+  moved the Mudi's own 5 GHz AP down to 2.4 GHz. With both of its APs on
+  2.4 GHz, the driver then refused every 2.4 GHz AP for the uplink
+  ("Concurrency not allowed"). We keep the uplink on 2.4 and 5 GHz now, a
+  runtime driver setting ([`uplink-band/`](uplink-band/README.md)).
+- **Check your Wi-Fi country.** Our unit was bought in Australia, but its
+  factory data says DE (`cat /proc/gl-hw-info/country_code`), and its radios
+  ran as DE. That capped the uplink at 14 dBm on channels 149 to 165; as AU
+  it transmits at 21 dBm there ([`early-fallback/`](early-fallback/README.md)).
+  It looks like an EU default; we have seen one unit.
+- **Dropping to 2.4 GHz at the edge of coverage: the Mudi can, the venue's
+  APs won't keep it there.** A forced roam from 5 to 2.4 GHz passed traffic
+  at the desk (15 of 15 pings). But the venue's Ubiquiti APs push 2.4 GHz
+  clients away: the nearest AP refused 3 of the Mudi's 4 attempts on its
+  2.4 GHz radio, and another AP disconnected the Mudi about 31 seconds into
+  each of the three 2.4 GHz sessions we left running. On a walk with
+  settings that favour 2.4 GHz at a distance
+  ([`fallback-tune/`](fallback-tune/README.md)), the one roam to 2.4 GHz
+  passed nothing and cost 72 seconds (that roam would have qualified under
+  the earlier settings too).
+- **So 2.4 GHz is now only allowed while the Mudi is moving.** A small
+  service, [`gate24/`](gate24/README.md), watches the uplink's signal (a
+  change of 6 dB within 10 s on the same AP means moving) and its traffic,
+  and sets a driver flag that keeps the firmware's roams on the current
+  band. 2.4 GHz is allowed only while moving and while the uplink carries
+  under 8 Mbit/s (2.4 GHz gave us 11.5 Mbit/s at -67 dBm against 255.5 on
+  5 GHz at the desk). Desk-tested: with the flag set, the firmware's own
+  low-signal roam listed no 2.4 GHz AP as a candidate; without it, three.
+  A walk is still to come.
 
 ## What it looked like
 
@@ -263,7 +293,7 @@ This part is our interpretation; nobody has said why.
 
 ## What we've changed on our unit
 
-| Change | Where | Status (2026-12-03) | Undo |
+| Change | Where | Status (2026-12-04) | Undo |
 |---|---|---|---|
 | gl-repeater fixes 1 to 4 | [`gl-repeater-patches/`](gl-repeater-patches/README.md) | installed since 2026-12-01 | `revert.sh`; a firmware or package upgrade also puts GL's files back |
 | Firmware roaming switch (`DisableFwTriggerRoamingByDefault=0`) | `gl-repeater-patches/router/roaming/` | tried for 15 minutes on 2026-12-01 with GL's supplicant, reverted (every roam became a 10 to 19 s outage); on again since 2026-12-03 under the stationary-roam change | the stationary-roam `revert.sh` |
@@ -273,6 +303,11 @@ This part is our interpretation; nobody has said why.
 | `wlan.ko` without the fake post-roam disconnect (one byte) | [`wlan-driver-fix/`](wlan-driver-fix/README.md) | since 2026-12-03 about 14:40 (one reboot) | `revert.sh --reboot` |
 | gl-repeater fix 6: the gateway check also counts a missing gateway | [`gl-repeater-patches/`](gl-repeater-patches/README.md), installed with `roam-fixes-2` | since 2026-12-03 15:12 | `roam-fixes-2` `revert.sh` |
 | 802.11r: FT-SAE next to SAE for the uplink | [`ft-sae/`](ft-sae/README.md) | since 2026-12-03 17:08 | `revert.sh` |
+| High-RSSI roam trigger: the uplink may climb back from 2.4 to 5 GHz | [`climb-back/`](climb-back/README.md) | since 2026-12-03 20:22 | `revert.sh` (driver reload) |
+| Uplink kept off 6 GHz (driver band 2.4 + 5 GHz, runtime) | [`uplink-band/`](uplink-band/README.md) | since 2026-12-03 20:57; lost on a driver reload, so the later kits apply it again | `setband.sh restore` |
+| 5 and 6 GHz APs lose their scoring bonus below -70 dBm (default -76); Wi-Fi country AU (was the factory DE) | [`early-fallback/`](early-fallback/README.md) | since 2026-12-03 21:34 | `revert.sh` (driver reload) |
+| Test values: that threshold at -65 dBm, a 3 dB roam margin (was 5) | [`fallback-tune/`](fallback-tune/README.md) | since 2026-12-03 22:19 | `revert.sh` (driver reload), first |
+| 2.4 GHz for the uplink only while moving and under 8 Mbit/s | [`gate24/`](gate24/README.md) | since 2026-12-04 00:01, the load limit since 10:23 | `uninstall.sh` |
 
 The wrapper checks every config GL writes and falls back to GL's binary if
 upstream can't parse it. GL's file is never modified, only covered by a bind
@@ -281,6 +316,22 @@ but only while GL's binary and the three installed files still have their
 recorded hashes.
 
 ## Where things stand
+
+**3 Dec evening and 4 Dec:**
+
+- A walk at 20:31 found the 6 GHz problem above. With the uplink kept off
+  6 GHz, the -70 dBm threshold and the right country, a walk at 22:00 stayed
+  on 5 GHz the whole time with 55 seconds of gaps in about 4 minutes; it
+  never used 2.4 GHz.
+- With the test values (-65 dBm, 3 dB) a walk at 22:42 made one roam to
+  2.4 GHz. It passed no traffic, and the uplink was out for 72 seconds.
+- At the desk: the 2.4 GHz behaviour of the venue's APs above, and the
+  2.4 GHz gate ([`gate24/`](gate24/README.md)), running since 4 Dec 00:01.
+  Two driver quirks turned up on the way: right after a roam it reports
+  the signal as -1 and then -8 dBm for about 3 seconds (that fooled the
+  gate's motion detector until we filtered it), and a forced roam in the
+  same second as a roam-setting change fails inside the firmware.
+- Next: a walk with the gate running.
 
 **3 Dec afternoon:**
 
@@ -395,7 +446,20 @@ If you want to try the fixes, read the folder READMEs first:
 - [`diag/`](diag/README.md): the probe, tracing and desk-test scripts used
   for the measurements.
 - [`adaptive-roaming/`](adaptive-roaming/README.md): roaming harder while
-  moving (work in progress).
+  moving, the fallback to 2.4 GHz and the climb back: the design notes and
+  the walk and desk results behind the kits below.
+- [`climb-back/`](climb-back/README.md), [`uplink-band/`](uplink-band/README.md),
+  [`early-fallback/`](early-fallback/README.md) and
+  [`fallback-tune/`](fallback-tune/README.md): the 3 Dec evening changes
+  (the high-RSSI trigger, the uplink off 6 GHz, the -70 dBm threshold with
+  the Wi-Fi country, the -65 dBm test values), each with deploy and revert
+  scripts and sandbox tests.
+- [`gate24/`](gate24/README.md): the 2.4 GHz gate, a procd service with
+  install and uninstall scripts and a sandbox test that drives it second by
+  second.
+- [`ap-6g/`](ap-6g/README.md): our attempt at a 6 GHz AP on the Mudi (the
+  driver refused a third AP), the rules for which channel the Mudi's APs
+  end up on, and a test of moving the 5 GHz AP back to 5 GHz.
 - `tools/`: SSH helpers for the router, `qcacld-drvcmd.c` (reads and sets
   the driver's roam settings at runtime), `secret-scan.sh` (our pre-push
   check for the router password and Wi-Fi keys), and `firmware-probe/`,
@@ -413,6 +477,9 @@ If you want to try the fixes, read the folder READMEs first:
   their bytes are GL's original code;
   [`gl-repeater-patches/diffs/`](gl-repeater-patches/diffs/) shows every
   change instead.
+- **This unit's qcacld ini** (`backup/` in `climb-back/`, `early-fallback/`
+  and `fallback-tune/`): GL's file. Those kits pin it by sha256 and refuse
+  any other ini.
 - **GL's `wlan.ko`, stock or patched:** 17 MB of GL's and Qualcomm's binary.
   `wlan-driver-fix/make-patch.sh` makes the patched module from your own
   copy and checks both hashes.

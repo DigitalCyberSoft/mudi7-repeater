@@ -1,6 +1,7 @@
 #!/bin/sh
 # Laptop side: stop the probe and the trace on the Mudi, then copy its Wi-Fi
 # debug logs (/data/vendor/wifi/*.log*), the probe, trace and roam-test logs
+# and the gate24 service's log (../gate24, running since 2026-12-04)
 # to ~/mudi7/router-logs/<date-time>.tar.gz as one gzip stream (nothing is
 # staged on the router). The archive must hold every listed file, each at
 # least as large as listed (hostapd and the supplicant keep appending).
@@ -18,7 +19,7 @@ A=$D/$(date +%Y%m%d-%H%M%S).tar.gz
         sh /root/diag/trace-off.sh
     fi' >&2
 # the router's list of what it sends: size and name
-"$SSH" 'cd / && ls -l data/vendor/wifi/*.log* tmp/probe.log tmp/roamtest.log tmp/cfg80211-trace.log 2>/dev/null' |
+"$SSH" 'cd / && ls -l data/vendor/wifi/*.log* tmp/probe.log tmp/roamtest.log tmp/cfg80211-trace.log tmp/trigger-watch.log tmp/roam-profile-test*.log tmp/ft-trial.log tmp/gate24.log tmp/roam24-test.log* tmp/intraband-test.log 2>/dev/null' |
     awk '{print $5, $NF}' | sort -k2 > "$A.want"
 files=$(awk '{print $2}' "$A.want" | tr '\n' ' ')
 "$SSH" "cd / && tar -cf - $files | gzip -c" > "$A"
